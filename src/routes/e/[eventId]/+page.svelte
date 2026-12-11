@@ -229,9 +229,9 @@
 			submitting = true;
 			return async ({ result, update }) => {
 				submitting = false;
-				dirty = false;
-				await update();
+				await update({ reset: false });
 				if (result.type === 'success') {
+					dirty = false;
 					toast('回答を保存しました🎟️');
 					if (!data.hasAutoSetup) {
 						toast('都合ルールやカレンダー連携で、次からは自動で下書きされます', {
