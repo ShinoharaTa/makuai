@@ -37,6 +37,9 @@ slots_of() {
   d1_json "SELECT id FROM slots WHERE event_id='$1' ORDER BY date, start_time" "r.map(x=>x.id).join(' ')"
 }
 
+# E2E_ONLY=oauth で OAuth 編(suite-oauth.sh)だけを回す(作業中の最小テスト用)
+if [ "${E2E_ONLY:-}" != "oauth" ]; then
+
 echo "=== ガード編 ==="
 
 echo "== 1. イベント作成"
@@ -449,6 +452,10 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/e/$GEV" -H "Cookie: $ALICE"
 check "グループ削除後もイベントは残る(単発化)" "200" "$CODE"
 GN=$(d1_json "SELECT group_id gi FROM events WHERE id='$GEV'" "r[0].gi ?? 'null'")
 check "events.group_id が NULL に戻る" "null" "$GN"
+
+fi # E2E_ONLY
+
+source tests/e2e/suite-oauth.sh
 
 echo
 echo "=== 管理操作の特性テスト ==="
