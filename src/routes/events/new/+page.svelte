@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { toast } from '$lib/toast.svelte';
 
 	let { data, form } = $props();
 
@@ -30,9 +31,15 @@
 	action="?/create"
 	use:enhance={() => {
 		submitting = true;
-		return async ({ update }) => {
+		return async ({ result, update }) => {
 			submitting = false;
 			await update();
+			// 本文先頭のエラーは送信ボタンから見て画面外になりやすいので、トーストでも出す(#50)
+			if (result.type === 'failure') {
+				toast(String(result.data?.message ?? '作成できませんでした。もう一度お試しください'), {
+					kind: 'error'
+				});
+			}
 		};
 	}}
 >
@@ -67,8 +74,8 @@
 	<div class="card form-card">
 		{#each slotRows as row, i (row)}
 			<div class="slot-row">
-				<input type="date" name="slot_date" bind:value={row.date} aria-label="日付" />
-				<input type="time" name="slot_time" bind:value={row.time} aria-label="開始時間" />
+				<input type="date" name="slot_date" bind:value={row.date} required={i === 0 && !slotRows.some((r) => r.date && r.time)} aria-label="日付" />
+				<input type="time" name="slot_time" bind:value={row.time} required={i === 0 && !slotRows.some((r) => r.date && r.time)} aria-label="開始時間" />
 				<input
 					type="text"
 					name="slot_label"

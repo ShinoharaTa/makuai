@@ -235,7 +235,18 @@
 			submitting = true;
 			return async ({ result, update }) => {
 				submitting = false;
+				// 通信断などではエラーページに置き換えず、入力を残してトーストで知らせる(#50)
+				if (result.type === 'error') {
+					toast('保存できませんでした。通信状況を確かめて、もう一度お試しください', { kind: 'error' });
+					return;
+				}
 				await update({ reset: false });
+				// 本文先頭のエラーは保存バーから見て画面外になりやすいので、トーストでも出す(#50)
+				if (result.type === 'failure') {
+					toast(String(result.data?.message ?? '保存できませんでした。もう一度お試しください'), {
+						kind: 'error'
+					});
+				}
 				if (result.type === 'success') {
 					dirty = false;
 					toast('回答を保存しました🎟️');
