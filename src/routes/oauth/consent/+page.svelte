@@ -5,9 +5,13 @@
 	let { data } = $props();
 
 	const SCOPE_LABELS: Record<string, string> = {
-		'events:read': '参加中・主催中の調整と、参加者の表示名・○△× を読む'
+		'events:read': '参加中・主催中の調整と、参加者の表示名・○△× を読む',
+		'answers:write': 'あなたの ○△× を登録・変更する'
 	};
+	const WRITE_SCOPE = 'answers:write';
 
+	// 書き込みは外せる(既定はオン。外すと読み取りだけの接続になる)
+	let allowWrite = $state(true);
 	let sending = $state<'accept' | 'deny' | null>(null);
 	let errorMessage = $state('');
 
@@ -16,7 +20,12 @@
 	async function decide(accept: boolean) {
 		sending = accept ? 'accept' : 'deny';
 		errorMessage = '';
-		const { error } = await authClient.oauth2.consent({ accept });
+		// 書き込みを外したときだけ、要求から answers:write を除いた範囲を送る(要求に無いものは送れない)
+		const scope =
+			accept && !allowWrite && data.requestedScopes.includes(WRITE_SCOPE)
+				? data.requestedScopes.filter((s) => s !== WRITE_SCOPE).join(' ')
+				: undefined;
+		const { error } = await authClient.oauth2.consent({ accept, scope });
 		if (error) {
 			errorMessage =
 				'送信できませんでした。時間がたって要求の期限が切れた可能性があります。接続を始めたアプリでもう一度やり直してください。';
@@ -67,10 +76,19 @@
 				<div class="scopes">
 					<p class="label muted">許可すると、このアプリができること</p>
 					<ul>
-						{#each data.scopes as scope (scope)}
+						{#each data.scopes.filter((s) => s !== WRITE_SCOPE) as scope (scope)}
 							<li>{SCOPE_LABELS[scope] ?? scope}</li>
 						{/each}
 					</ul>
+					{#if data.scopes.includes(WRITE_SCOPE)}
+						<label class="write-choice">
+							<input type="checkbox" bind:checked={allowWrite} disabled={sending !== null} />
+							<span>
+								{SCOPE_LABELS[WRITE_SCOPE]}
+								<span class="muted small write-hint">外すと、読むだけの連携になります</span>
+							</span>
+						</label>
+					{/if}
 					<p class="muted small">調整の ID・タイトル・参加者の表示名が、接続先の AI 事業者に渡ります。</p>
 				</div>
 			{/if}
@@ -196,6 +214,29 @@
 	.scopes ul {
 		margin: 0;
 		padding-left: 1.2em;
+	}
+
+	/* チェックボックスは行全体をタップできるようにする */
+	.write-choice {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.6em;
+		padding: 0.6em 0.8em;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		cursor: pointer;
+	}
+
+	.write-choice input {
+		width: 1.15em;
+		height: 1.15em;
+		margin: 0.2em 0 0;
+		flex: none;
+		accent-color: var(--accent);
+	}
+
+	.write-hint {
+		display: block;
 	}
 
 	.actions {

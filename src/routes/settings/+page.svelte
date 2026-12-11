@@ -90,6 +90,15 @@
 		minute: '2-digit'
 	});
 
+	// 書き込みの記録(mcp_audit)の見せ方
+	const TOOL_LABELS: Record<string, string> = { answer_event: '回答の登録' };
+	const OUTCOME_LABELS: Record<string, string> = {
+		ok: '保存した',
+		denied_scope: '拒否(書き込みの許可なし)',
+		conflict: '拒否(募集停止中)',
+		invalid: '拒否(内容の誤り)'
+	};
+
 	async function signOut() {
 		await authClient.signOut();
 		await invalidateAll();
@@ -292,6 +301,29 @@
 	<p class="muted">まだありません。Claude などの AI アシスタントから makuai につなぐと、ここに出ます。</p>
 {/if}
 <p class="muted small">ログアウトしても連携は切れません。やめるときは「連携を解除」を押してください。</p>
+{#if data.recentWrites.length > 0}
+	<h3 class="writes-title">アプリからの書き込み(直近 {data.recentWrites.length} 件)</h3>
+	<ul class="card write-list">
+		{#each data.recentWrites as w (w.id)}
+			<li class="write-row">
+				<div class="write-meta muted small">
+					<span class="nowrap">{dateTime.format(w.createdAt)}</span>
+					<span class="nowrap">{TOOL_LABELS[w.tool] ?? w.tool}</span>
+					<span class="nowrap outcome" class:outcome-ok={w.outcome === 'ok'}
+						>{OUTCOME_LABELS[w.outcome] ?? w.outcome}</span
+					>
+				</div>
+				<div class="write-event">
+					{#if w.event}
+						<a href="/e/{w.event.id}">{w.event.title}</a>
+					{:else}
+						<span class="muted small">(調整を特定できない呼び出し、または削除された調整)</span>
+					{/if}
+				</div>
+			</li>
+		{/each}
+	</ul>
+{/if}
 
 <SectionTitle>アカウント</SectionTitle>
 <div class="card account-card">
@@ -392,6 +424,46 @@
 		display: flex;
 		flex-wrap: wrap;
 		column-gap: 1em;
+	}
+
+	.writes-title {
+		font-size: 0.95rem;
+		margin: 1.2rem 0 0.5rem;
+	}
+
+	.write-list {
+		list-style: none;
+		margin: 0;
+		padding: 0.3rem 1.1rem;
+	}
+
+	.write-row {
+		display: grid;
+		gap: 0.1rem;
+		padding: 0.55rem 0;
+		min-width: 0;
+	}
+
+	.write-row + .write-row {
+		border-top: 1px solid var(--border);
+	}
+
+	.write-meta {
+		display: flex;
+		flex-wrap: wrap;
+		column-gap: 0.8em;
+	}
+
+	.outcome {
+		color: var(--gold);
+	}
+
+	.outcome-ok {
+		color: var(--yes);
+	}
+
+	.write-event {
+		overflow-wrap: anywhere;
 	}
 
 	.rule-list {

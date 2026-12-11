@@ -7,7 +7,7 @@ import { isGroupMember } from '../groups';
 import { EVENT_NOT_FOUND_MESSAGE, findEvent, isOwner, type EventRow } from '../guards';
 import { err, ok, type Actor, type Result } from './errors';
 
-// 読み取り(MCP の list_my_events / get_event)。書込はしない。
+// 読み取り(MCP の list_my_events / get_event と、answer_event の読める範囲の確認)。書込はしない。
 
 /** 自分とその調整の関係。主催 > 回答者 > グループ宛で見えているだけ、の順で 1 つ */
 export type EventRole = 'owner' | 'participant' | 'group';
@@ -52,13 +52,13 @@ export async function listMyEvents(
 		}));
 }
 
-// 自分が主催・参加しているか、自分がメンバーのグループ宛の調整だけを返す。
+// 自分が主催・参加しているか、自分がメンバーのグループ宛の調整だけを返す(get_event・answer_event の読める範囲)。
 // 見えない調整は、存在しないときと同じエラーにする(ID の有無を区別させない)
-export async function loadVisibleEvent(
+export async function findVisibleEvent(
 	db: Database,
 	actor: Actor,
 	eventId: string
-): Promise<Result<{ event: EventRow; role: EventRole; detail: EventDetail }>> {
+): Promise<Result<{ event: EventRow; role: EventRole }>> {
 	const event = await findEvent(db, eventId);
 	if (!event) return err('event_not_found', EVENT_NOT_FOUND_MESSAGE);
 
@@ -71,7 +71,16 @@ export async function loadVisibleEvent(
 		const viaGroup = event.groupId ? await isGroupMember(db, event.groupId, actor.userId) : false;
 		if (!viaGroup) return err('event_not_found', EVENT_NOT_FOUND_MESSAGE);
 	}
+	return ok({ event, role: roleOf(owner, Boolean(joined)) });
+}
 
-	const detail = await loadEventDetail(db, event.id);
-	return ok({ event, role: roleOf(owner, Boolean(joined)), detail });
+export async function loadVisibleEvent(
+	db: Database,
+	actor: Actor,
+	eventId: string
+): Promise<Result<{ event: EventRow; role: EventRole; detail: EventDetail }>> {
+	const r = await findVisibleEvent(db, actor, eventId);
+	if (!r.ok) return r;
+	const detail = await loadEventDetail(db, r.value.event.id);
+	return ok({ ...r.value, detail });
 }

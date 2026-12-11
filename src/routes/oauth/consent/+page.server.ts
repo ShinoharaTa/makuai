@@ -18,16 +18,18 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 		q.getAll('redirect_uri').length !== 1 ||
 		!(await verifyOAuthQueryParams(url.search, secret))
 	) {
-		return { request: null, scopes: [] };
+		return { request: null, scopes: [] as string[], requestedScopes: [] as string[] };
 	}
 	const request = await loadConsentRequest(
 		locals.db,
 		q.get('client_id') ?? '',
 		q.get('redirect_uri') ?? ''
 	);
-	if (!request) return { request: null, scopes: [] };
+	if (!request) return { request: null, scopes: [] as string[], requestedScopes: [] as string[] };
 
-	// 権限の説明は events:read の 1 行だけ(offline_access は接続を続けるためのもので、触れる範囲は増えない)
-	const scopes = (q.get('scope') ?? '').split(' ').filter((s) => s === 'events:read');
-	return { request, scopes };
+	// 権限の説明は events:read と answers:write の行だけ(offline_access は接続を続けるためのもので、触れる範囲は増えない)。
+	// requestedScopes は要求そのもの。answers:write を外して許可するときに、残りをそのまま送り返す
+	const requestedScopes = (q.get('scope') ?? '').split(' ').filter(Boolean);
+	const scopes = requestedScopes.filter((s) => s === 'events:read' || s === 'answers:write');
+	return { request, scopes, requestedScopes };
 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanText, eventOutput } from '../../src/lib/server/mcp/output';
+import { answerOutput, cleanText, eventOutput } from '../../src/lib/server/mcp/output';
 import type { EventRow } from '../../src/lib/server/guards';
 
 describe('cleanText', () => {
@@ -80,5 +80,18 @@ describe('eventOutput', () => {
 
 	it('回答していなければ my_answers は null', () => {
 		expect(eventOutput(event, 'owner', detail, 'u_owner').my_answers).toBeNull();
+	});
+});
+
+describe('answerOutput', () => {
+	it('保存・未回答に戻した・中止で無視した slot_id だけを返す(unknownSlotIds は出さない)', () => {
+		expect(
+			answerOutput('ev1', {
+				savedSlotIds: ['s1'],
+				clearedSlotIds: ['s2'],
+				ignoredSlotIds: ['s3'],
+				unknownSlotIds: ['x']
+			})
+		).toEqual({ event_id: 'ev1', saved_slot_ids: ['s1'], cleared_slot_ids: ['s2'], ignored_slot_ids: ['s3'] });
 	});
 });

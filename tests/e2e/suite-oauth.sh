@@ -47,11 +47,11 @@ pkce() { # pkce -> "<verifier> <challenge>"
   node -e 'const c=require("crypto");const v=c.randomBytes(32).toString("base64url");console.log(v,c.createHash("sha256").update(v).digest("base64url"))'
 }
 REDIRECT="http://127.0.0.1:3118/callback"
-authorize() { # authorize <client_id> <challenge> [curl の追加引数...] -> "<HTTP コード> <リダイレクト先>"
+authorize() { # authorize <client_id> <challenge> [curl の追加引数...] -> "<HTTP コード> <リダイレクト先>"(AUTH_SCOPE で scope を変える)
   local cid="$1" ch="$2"; shift 2
   curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -G "$BASE/api/auth/oauth2/authorize" "$@" \
     --data-urlencode response_type=code --data-urlencode "client_id=$cid" --data-urlencode "redirect_uri=${AUTH_REDIRECT:-$REDIRECT}" \
-    --data-urlencode "scope=offline_access events:read" --data-urlencode state=st1 --data-urlencode "code_challenge=$ch" \
+    --data-urlencode "scope=${AUTH_SCOPE:-offline_access events:read}" --data-urlencode state=st1 --data-urlencode "code_challenge=$ch" \
     --data-urlencode code_challenge_method=S256 --data-urlencode "resource=$BASE/mcp"
 }
 consent() { # consent <同意画面へのリダイレクト先> -> 同意 API の応答 JSON
@@ -109,7 +109,7 @@ CID=$(jget "$(echo "$OUT" | tail -n +2)" 'j.client_id')
 check "client_id が返る" "yes" "$([ -n "$CID" ] && [ "$CID" != undefined ] && echo yes || echo no)"
 ROW=$(d1_json "SELECT user_id, icon, uri, jwks_uri, scopes, name, application_type FROM oauth_client WHERE client_id='$CID'" 'JSON.stringify(r[0])')
 check "user_id / icon / uri / jwks_uri が NULL" "null,null,null,null" "$(jget "$ROW" '[j.user_id,j.icon,j.uri,j.jwks_uri].map(String).join(",")')"
-check "scopes が offline_access と events:read" '["offline_access","events:read"]' "$(jget "$ROW" 'JSON.parse(j.scopes)')"
+check "scopes が offline_access と events:read と answers:write" '["offline_access","events:read","answers:write"]' "$(jget "$ROW" 'JSON.parse(j.scopes)')"
 check "名前の双方向制御文字は除かれる" "E2E Reg" "$(jget "$ROW" 'j.name')"
 check "ループバックの戻り先は native と見なされる" "native" "$(jget "$ROW" 'j.application_type')"
 OUT=$(register "$LOOPBACK_REG" -H "Cookie: $ALICE")
@@ -353,6 +353,141 @@ check "入っていないグループ宛の調整は存在しない ID と同じ
 npx wrangler d1 execute makuai --local --command "DELETE FROM events WHERE id IN ('ev_mcp_gin_$GSUF','ev_mcp_gout_$GSUF'); DELETE FROM groups WHERE id IN ('g_mcp_in_$GSUF','g_mcp_out_$GSUF');" > /dev/null
 NOSCOPE=$(node tests/e2e/sign-jwt.mjs "$SECRET" "$KID" "$PK" "$(jget "$CLAIMS" 'JSON.stringify({...j,scope:"offline_access"})')")
 check "events:read の無いトークンは 403" "403" "$(mcp_status "$NOSCOPE")"
+
+echo "== O8c. MCP の書き込み(answer_event)"
+WSCOPE="offline_access events:read answers:write"
+audit_count() { # audit_count <where 句> -> mcp_audit の件数
+  d1_json "SELECT COUNT(*) c FROM mcp_audit WHERE $1" 'r[0].c'
+}
+answer_call() { # answer_call <access_token> <引数 JSON> -> 応答の本文
+  tool_call "$1" answer_event "$2"
+}
+npx wrangler d1 execute makuai --local --command "DELETE FROM mcp_audit" > /dev/null
+check "mcp_audit の列は id・user_id・client_id・tool・event_id・outcome・created_at だけ(自由文なし)" \
+  "client_id,created_at,event_id,id,outcome,tool,user_id" "$(d1_json "PRAGMA table_info(mcp_audit)" 'r.map(c=>c.name).sort().join(",")')"
+WCID=$(new_client)
+WTOK=$(AUTH_SCOPE="$WSCOPE" connect "$WCID")
+WAT=$(jget "$WTOK" 'j.access_token')
+check "(answers:write つきのトークンを得た)" "yes" "$(jget "$(echo "$WAT" | cut -d. -f2 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(Buffer.from(s.trim(),"base64url").toString()))')" 'j.scope.split(" ").includes("answers:write")?"yes":"no"')"
+WTOOLS=$(mcp_call "$WAT" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+check "answers:write があれば tools/list に answer_event が出る" "answer_event,get_event,list_my_events" "$(jget "$WTOOLS" 'j.result.tools.map(t=>t.name).sort().join(",")')"
+check "answer_event は読み取り専用ではない" "false" "$(jget "$WTOOLS" 'j.result.tools.find(t=>t.name==="answer_event").annotations.readOnlyHint')"
+check "events:read だけのトークンの tools/list に answer_event は無い" "false" "$(jget "$(mcp_call "$AT" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')" 'j.result.tools.some(t=>t.name==="answer_event")')"
+
+# アリス主催・未回答の調整
+WEV=$(create_event 'E2E MCP 回答' 2027-07-01 2027-07-01 2027-07-02)
+read -r -a WS <<< "$(slots_of "$WEV")"
+marks3() { echo "[{\"slot_id\":\"${WS[0]}\",\"mark\":\"$1\"},{\"slot_id\":\"${WS[1]}\",\"mark\":\"$2\"},{\"slot_id\":\"${WS[2]}\",\"mark\":\"$3\"}]"; }
+web_counts() { # Web の集計(○ と △ の人数を候補順に)
+  curl -s "$BASE/e/$1" -H "Cookie: $BOB" | grep -o 'count-yes[^>]*>○[0-9]*\|count-maybe[^>]*>△[0-9]*' | sed 's/.*[○△]//' | paste -sd, -
+}
+my_rows() { # my_rows <event_id> -> "<participants の行数>:<answers の行数>"(アリス)
+  d1_json "SELECT (SELECT COUNT(*) FROM participants WHERE event_id='$1' AND user_id='u_alice') || ':' || (SELECT COUNT(*) FROM answers a JOIN participants p ON a.participant_id=p.id WHERE p.event_id='$1' AND p.user_id='u_alice') n" 'r[0].n'
+}
+R=$(answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":$(marks3 yes maybe no)}")
+check "answer_event で ○△× を保存できる" "false:3" "$(jget "$R" 'String(!!j.result.isError)+":"+j.result.structuredContent.saved_slot_ids.length')"
+check "結果の項目は event_id と 3 つの slot_id 一覧だけ" "cleared_slot_ids,event_id,ignored_slot_ids,saved_slot_ids" "$(jget "$R" 'Object.keys(j.result.structuredContent).sort().join(",")')"
+check "保存した回答が Web の集計に出る" "1,0,0,1,0,0" "$(web_counts "$WEV")"
+check "新しく参加した表示名は Web の既定(表示名なし = アカウントの名前)" "null" "$(d1_json "SELECT display_name d FROM participants WHERE event_id='$WEV' AND user_id='u_alice'" 'r[0].d')"
+check "(参加者 1 行・回答 3 行)" "1:3" "$(my_rows "$WEV")"
+answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":$(marks3 yes maybe no)}" > /dev/null
+check "同じ内容でもう一度呼んでも行が増えない" "1:3" "$(my_rows "$WEV")"
+R=$(answer_call "$WAT" "{\"event_id\":\"$WEV\",\"display_name\":\"なりすまし\",\"marks\":[{\"slot_id\":\"${WS[1]}\",\"mark\":\"yes\",\"display_name\":\"なりすまし\"}]}")
+check "display_name を付けても回答は保存される(余分な引数は無視)" "false" "$(jget "$R" 'String(!!j.result.isError)')"
+check "display_name は保存されない" "null:no" "$(d1_json "SELECT display_name d FROM participants WHERE event_id='$WEV' AND user_id='u_alice'" 'r[0].d'):$(has 'なりすまし' "$(curl -s "$BASE/e/$WEV" -H "Cookie: $BOB")")"
+R=$(answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"no\"},{\"slot_id\":\"${MS[0]}\",\"mark\":\"yes\"}]}")
+check "別の調整の slot_id を混ぜるとエラー" "true" "$(jget "$R" 'String(!!j.result.isError)')"
+check "そのとき何も保存しない(1 つ目の候補は ○ のまま)" "yes" "$(d1_json "SELECT mark FROM answers a JOIN participants p ON a.participant_id=p.id WHERE p.user_id='u_alice' AND a.slot_id='${WS[0]}'" 'r[0].mark')"
+R=$(answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[2]}\",\"mark\":\"clear\"}]}")
+check "clear で未回答に戻る" "${WS[2]}:1:2" "$(jget "$R" 'j.result.structuredContent.cleared_slot_ids.join()'):$(my_rows "$WEV")"
+curl -s -o /dev/null -X POST "$BASE/e/$WEV/manage?/cancelSlot" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "slot_id=${WS[2]}"
+R=$(answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[2]}\",\"mark\":\"yes\"},{\"slot_id\":\"${WS[1]}\",\"mark\":\"no\"}]}")
+check "中止の候補は保存せず ignored_slot_ids で返す" "${WS[2]}|${WS[1]}|1:2" "$(jget "$R" '[j.result.structuredContent.ignored_slot_ids.join(),j.result.structuredContent.saved_slot_ids.join()].join("|")')|$(my_rows "$WEV")"
+R=$(answer_call "$WAT" "{\"event_id\":\"$BEV\",\"marks\":[{\"slot_id\":\"$(slots_of "$BEV")\",\"mark\":\"yes\"}]}")
+check "読めない調整(他人だけの調整)には回答できない(get_event と同じエラー)" "$(jget "$EVB" 'JSON.stringify(j.result)')" "$(jget "$R" 'JSON.stringify(j.result)')"
+check "(読めない調整には参加者が増えない)" "0" "$(d1_json "SELECT COUNT(*) c FROM participants WHERE event_id='$BEV' AND user_id='u_alice'" 'r[0].c')"
+curl -s -o /dev/null -X POST "$BASE/e/$WEV/manage?/suspend" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data ""
+R=$(answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"maybe\"}]}")
+SUSP_MSG='ただいま募集停止中です。候補の調整が終わるまで、回答は一時お休みです'
+check "募集停止中は拒否(Web と同じ文言)" "true:$SUSP_MSG" "$(jget "$R" 'String(!!j.result.isError)+":"+j.result.content[0].text')"
+check "(Web の ?/answer も同じ文言で 409)" "yes" "$(has "$SUSP_MSG" "$(curl -s -X POST "$BASE/e/$WEV?/answer" -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "slot_${WS[0]}=yes")")"
+check "(停止中は回答が変わらない)" "yes" "$(d1_json "SELECT mark FROM answers a JOIN participants p ON a.participant_id=p.id WHERE p.user_id='u_alice' AND a.slot_id='${WS[0]}'" 'r[0].mark')"
+curl -s -o /dev/null -X POST "$BASE/e/$WEV/manage?/reopen" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data ""
+
+# スコープ不足: SDK に渡す前に HTTP 403 + insufficient_scope(ツールの結果にしない)
+HDR=$(curl -s -D - -o /tmp/makuai-e2e-403.json -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Content-Type: application/json' -H "$MCP_ACCEPT" \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"answer_event\",\"arguments\":{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"no\"}]}}}" | tr -d '\r')
+WWW=$(echo "$HDR" | grep -i '^www-authenticate:')
+check "events:read だけのトークンで answer_event を呼ぶと HTTP 403" "403" "$(echo "$HDR" | head -1 | cut -d' ' -f2)"
+check "WWW-Authenticate に insufficient_scope と scope=\"events:read answers:write\"" "yes:yes" \
+  "$(has 'error="insufficient_scope"' "$WWW"):$(has 'scope="events:read answers:write"' "$WWW")"
+check "403 の本文はツールの結果ではない" "undefined" "$(jget "$(cat /tmp/makuai-e2e-403.json)" 'j.result')"
+check "(スコープ不足の呼び出しは保存しない)" "yes" "$(d1_json "SELECT mark FROM answers a JOIN participants p ON a.participant_id=p.id WHERE p.user_id='u_alice' AND a.slot_id='${WS[0]}'" 'r[0].mark')"
+check "2026-07-28 版の形でも 403" "403" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Content-Type: application/json' -H "$MCP_ACCEPT" \
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: answer_event' \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"answer_event\",\"arguments\":{},$MODERN_META}}")"
+check "トークンなしの 401 も scope=\"events:read answers:write\" を求める" "yes" \
+  "$(has 'scope="events:read answers:write"' "$(curl -s -D - -o /dev/null -X POST "$BASE/mcp" -H 'Content-Type: application/json' --data '{}' | grep -i '^www-authenticate:')")"
+
+# 監査: 成功と拒否が 1 行ずつ(自由文なし)
+check "mcp_audit: 成功(ok)が記録される" "5" "$(audit_count "user_id='u_alice' AND outcome='ok' AND event_id='$WEV' AND client_id='$WCID' AND tool='answer_event'")"
+check "mcp_audit: スコープ不足(denied_scope)が 1 行ずつ" "2" "$(audit_count "user_id='u_alice' AND outcome='denied_scope' AND event_id IS NULL AND client_id='$CID'")"
+check "mcp_audit: 停止中(conflict)が 1 行" "1" "$(audit_count "outcome='conflict' AND event_id='$WEV'")"
+check "mcp_audit: 無関係の slot_id(invalid)は調整 ID つき、読めない調整(invalid)は ID なし" "1:1" \
+  "$(audit_count "outcome='invalid' AND event_id='$WEV'"):$(audit_count "outcome='invalid' AND event_id IS NULL")"
+check "mcp_audit に読めない調整の ID は残らない" "0" "$(audit_count "event_id='$BEV'")"
+
+# 90 日より古い行は、書くついでに消える
+OLD90=$(node -e 'console.log(Date.now()-91*86400000)'); NEW89=$(node -e 'console.log(Date.now()-89*86400000)')
+npx wrangler d1 execute makuai --local --command "INSERT INTO mcp_audit (id, user_id, client_id, tool, event_id, outcome, created_at) VALUES
+ ('old_audit', 'u_bob', 'x', 'answer_event', NULL, 'ok', $OLD90), ('keep_audit', 'u_bob', 'x', 'answer_event', NULL, 'ok', $NEW89)" > /dev/null
+answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"yes\"}]}" > /dev/null
+check "91 日前の記録は消え、89 日前の記録は残る" "0:1" "$(audit_count "id='old_audit'"):$(audit_count "id='keep_audit'")"
+
+# 設定画面に直近の書き込み
+HTML=$(curl -s "$BASE/settings" -H "Cookie: $ALICE")
+check "設定画面に書き込みの記録(直近 10 件)が出る" "yes:10" "$(has 'アプリからの書き込み' "$HTML"):$(echo "$HTML" | grep -o 'class="write-row' | wc -l | tr -d ' ')"
+check "記録に調整のタイトルへのリンクと結果が出る" "yes:yes:yes" \
+  "$(echo "$HTML" | tr -d '\n\t' | grep -q "href=\"/e/$WEV\"[^>]*>E2E MCP 回答</a>" && echo yes || echo no):$(has '保存した' "$HTML"):$(has '拒否(募集停止中)' "$HTML")"
+check "他人の設定画面には出ない" "no" "$(has 'アプリからの書き込み' "$(curl -s "$BASE/settings" -H "Cookie: $CAROL")")"
+
+# レート制限: 直近 60 秒の記録が 20 件以上なら拒否(記録しない)
+npx wrangler d1 execute makuai --local --command "DELETE FROM mcp_audit WHERE user_id='u_alice'" > /dev/null
+for i in $(seq 1 20); do
+  answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"yes\"}]}" > /dev/null
+done
+check "(20 回は通る)" "20" "$(audit_count "user_id='u_alice' AND outcome='ok'")"
+R=$(answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"no\"}]}")
+check "21 回目は拒否される" "true" "$(jget "$R" 'String(!!j.result.isError)')"
+check "拒否された 21 回目は保存も記録もしない" "yes:20" "$(d1_json "SELECT mark FROM answers a JOIN participants p ON a.participant_id=p.id WHERE p.user_id='u_alice' AND a.slot_id='${WS[0]}'" 'r[0].mark'):$(audit_count "user_id='u_alice'")"
+npx wrangler d1 execute makuai --local --command "DELETE FROM mcp_audit WHERE user_id='u_alice'" > /dev/null
+
+# 同意画面: answers:write はチェックボックス(既定オン)。外して許可すると読み取りだけの接続
+C_RO=$(new_client)
+read -r _ CRO <<< "$(pkce)"
+LOC=$(AUTH_SCOPE="$WSCOPE" authorize "$C_RO" "$CRO" -H "Cookie: $ALICE" | cut -d' ' -f2)
+HTML=$(curl -s "$LOC" -H "Cookie: $ALICE" | tr -d '\n\t')
+check "answers:write を求める同意画面にチェックボックス(既定オン)" "yes:yes" \
+  "$(echo "$HTML" | grep -q '<input type="checkbox"[^>]*checked' && echo yes || echo no):$(has 'あなたの ○△× を登録・変更する' "$HTML")"
+check "events:read だけを求める同意画面にはチェックボックスが無い" "no" "$(has 'type="checkbox"' "$(curl -s "$(authorize "$C_RO" "$CRO" -H "Cookie: $ALICE" | cut -d' ' -f2)" -H "Cookie: $ALICE")")"
+read -r VRO CRO <<< "$(pkce)"
+LOC=$(AUTH_SCOPE="$WSCOPE" authorize "$C_RO" "$CRO" -H "Cookie: $ALICE" | cut -d' ' -f2)
+CON=$(curl -s -X POST "$BASE/api/auth/oauth2/consent" -H "Cookie: $ALICE" -H "$ORIGIN" -H 'Content-Type: application/json' \
+  --data-binary "$(node -e 'console.log(JSON.stringify({accept:true,scope:"offline_access events:read",oauth_query:process.argv[1]}))' "${LOC#*\?}")")
+ROAT=$(jget "$(exchange "$C_RO" "$(jget "$CON" 'new URL(j.url).searchParams.get("code")')" "$VRO")" 'j.access_token')
+check "書き込みを外して許可すると、tools/list に answer_event が無い" "get_event,list_my_events" "$(jget "$(mcp_call "$ROAT" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')" 'j.result.tools.map(t=>t.name).sort().join(",")')"
+check "(その同意に answers:write が無い)" "no" "$(has 'answers:write' "$(d1_json "SELECT scopes FROM oauth_consent WHERE client_id='$C_RO'" 'r[0].scopes')")"
+
+# 0006 の UPDATE: 前に登録されたクライアント(scopes が events:read まで)も answers:write を求められるようになる
+C_OLD=$(new_client)
+npx wrangler d1 execute makuai --local --command "UPDATE oauth_client SET scopes='\"[\\\"offline_access\\\",\\\"events:read\\\"]\"' WHERE client_id='$C_OLD'" > /dev/null
+read -r VOLD COLD <<< "$(pkce)"
+R=$(AUTH_SCOPE="$WSCOPE" authorize "$C_OLD" "$COLD" -H "Cookie: $ALICE")
+check "(更新前の登録は answers:write を求めると invalid_scope)" "invalid_scope" "$(node -e 'console.log(new URL(process.argv[1]).searchParams.get("error"))' "$(echo "$R" | cut -d' ' -f2)")"
+npx wrangler d1 execute makuai --local --command "$(sed -n '/^UPDATE `oauth_client`/,/;$/p' migrations/0006_mcp_audit.sql)" > /dev/null
+R=$(AUTH_SCOPE="$WSCOPE" authorize "$C_OLD" "$COLD" -H "Cookie: $ALICE")
+check "0006 の UPDATE のあとは同意画面へ進む" "302 $BASE/oauth/consent" "$(echo "$R" | sed 's/?.*//')"
+clear_register_log
 
 echo "== O9. リフレッシュと同意の取り消し"
 TOK2=$(refresh "$CID" "$RT")

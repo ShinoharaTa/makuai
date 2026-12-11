@@ -15,12 +15,18 @@ export type AnswerResult = {
 };
 
 // marks の value は 'yes' | 'maybe' | 'no' | 'clear'('clear' は未回答に戻す)。
-// displayName は undefined なら欄なし(表示名を変えない)
+// displayName は undefined なら欄なし(表示名を変えない)。
+// rejectUnknownSlots: true なら、この調整に無い slotId が 1 つでもあれば何も保存しない(MCP)。
+// false(Web)は今までどおり無視して unknownSlotIds で返す
 export async function answerEvent(
 	db: Database,
 	actor: Actor,
 	eventId: string,
-	input: { marks: { slotId: string; value: string }[]; displayName: string | undefined }
+	input: {
+		marks: { slotId: string; value: string }[];
+		displayName: string | undefined;
+		rejectUnknownSlots?: boolean;
+	}
 ): Promise<Result<AnswerResult>> {
 	// ステータス検証はサーバー側が本体(UI の disabled は補助)
 	const event = await findEvent(db, eventId);
@@ -62,6 +68,9 @@ export async function answerEvent(
 	}
 	const knownSlotIds = new Set(slotRows.map((s) => s.id));
 	const unknownSlotIds = [...valueBySlot.keys()].filter((id) => !knownSlotIds.has(id));
+	if (input.rejectUnknownSlots && unknownSlotIds.length > 0) {
+		return err('invalid', 'この調整に無い候補が含まれています(何も保存していません)');
+	}
 
 	const findMe = () =>
 		db.query.participants.findFirst({

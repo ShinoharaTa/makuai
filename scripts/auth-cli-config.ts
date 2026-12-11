@@ -20,7 +20,7 @@ export const auth = betterAuth({
 			loginPage: '/login',
 			consentPage: '/oauth/consent',
 			resource: 'http://localhost:5173/mcp',
-			scopes: ['offline_access', 'events:read'],
+			scopes: ['offline_access', 'events:read', 'answers:write'],
 			resourceSeedScope: 'process',
 			allowDynamicClientRegistration: true,
 			allowUnauthenticatedClientRegistration: true,

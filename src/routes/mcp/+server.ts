@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { requireMcpAuth } from '@better-auth/mcp';
+import { createInsufficientScopeError } from 'better-auth/oauth2';
 import {
 	WebStandardStreamableHTTPServerTransport,
 	createMcpHandler,
@@ -8,7 +9,14 @@ import {
 } from '@modelcontextprotocol/server';
 import { mcpResource } from '$lib/server/auth';
 import { oauthConsent } from '$lib/server/db/schema';
-import { MCP_REQUIRED_SCOPES, createMcpServer } from '$lib/server/mcp/server';
+import {
+	MCP_CHALLENGE_SCOPES,
+	MCP_REQUIRED_SCOPES,
+	MCP_WRITE_SCOPE,
+	MCP_WRITE_TOOLS,
+	createMcpServer
+} from '$lib/server/mcp/server';
+import { isWriteRateLimited, recordAudit } from '$lib/server/services/mcp-audit';
 import type { RequestHandler } from './$types';
 
 // MCP(リモート、Streamable HTTP)の入口。Bearer トークンだけで認証する(Cookie は hooks で見ていない)。
@@ -16,6 +24,18 @@ import type { RequestHandler } from './$types';
 // 2026-07-28 版の形と、initialize から始める旧来の形の両方を受ける(@modelcontextprotocol/server)。
 
 const REQUIRED_SCOPES = MCP_REQUIRED_SCOPES;
+const CHALLENGE_SCOPES = MCP_CHALLENGE_SCOPES;
+
+type JsonRpcMessage = { id?: unknown; method?: unknown; params?: { name?: unknown } };
+
+/** 本文のうち、書込ツールを呼んでいるもの(配列で来ても見る)。無ければ null */
+function writeToolCall(body: unknown): string | null {
+	for (const m of (Array.isArray(body) ? body : [body]) as (JsonRpcMessage | null)[]) {
+		const name = m?.method === 'tools/call' ? m.params?.name : undefined;
+		if (typeof name === 'string' && MCP_WRITE_TOOLS.includes(name)) return name;
+	}
+	return null;
+}
 
 function jsonRpcError(id: unknown, code: number, message: string, status = 200, headers?: HeadersInit) {
 	return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: id ?? null }), {
@@ -43,13 +63,41 @@ export const POST: RequestHandler = async ({ request, url, locals, platform }) =
 			if (consent.length === 0) {
 				const metadata = `${url.origin}/.well-known/oauth-protected-resource${new URL(resource).pathname}`;
 				return jsonRpcError(null, -32000, 'consent revoked', 401, {
-					'WWW-Authenticate': `Bearer error="invalid_token", error_description="consent revoked", resource_metadata="${metadata}", scope="${REQUIRED_SCOPES.join(' ')}"`
+					'WWW-Authenticate': `Bearer error="invalid_token", error_description="consent revoked", resource_metadata="${metadata}", scope="${CHALLENGE_SCOPES.join(' ')}"`
 				});
 			}
 
 			// actor はトークンの sub だけから作る
 			const actor = { userId: String(claims.sub) };
-			const factory = () => createMcpServer(locals.db, actor);
+			const clientId = String(claims.azp);
+			const granted = new Set(typeof claims.scope === 'string' ? claims.scope.split(' ') : []);
+			const canWrite = granted.has(MCP_WRITE_SCOPE);
+
+			const body = (await req
+				.clone()
+				.json()
+				.catch(() => null)) as unknown;
+			// answers:write の無いトークンで書込ツールを呼んだら、SDK に渡す前に HTTP 403 + insufficient_scope。
+			// ツールの結果として返すと、クライアントが再同意を始めない
+			const deniedTool = canWrite ? null : writeToolCall(body);
+			if (deniedTool) {
+				// 記録は上限の内側だけ。記録に失敗しても 403 は返す
+				const now = Date.now();
+				try {
+					if (!(await isWriteRateLimited(locals.db, actor.userId, now))) {
+						await recordAudit(
+							locals.db,
+							{ userId: actor.userId, clientId, tool: deniedTool, eventId: null, outcome: 'denied_scope' },
+							now
+						);
+					}
+				} catch (e) {
+					console.error('[mcp] audit', e instanceof Error ? e.name : typeof e);
+				}
+				throw createInsufficientScopeError(CHALLENGE_SCOPES);
+			}
+
+			const factory = () => createMcpServer(locals.db, actor, { clientId, canWrite });
 			// 本文・ヘッダ(Authorization)はログに出さない(JSON の構文エラーの文言は本文の一部を含むので出さない)
 			const onerror = (e: Error) =>
 				console.error('[mcp]', e.name, e instanceof SyntaxError ? '' : e.message);
@@ -72,10 +120,7 @@ export const POST: RequestHandler = async ({ request, url, locals, platform }) =
 				}
 			}
 			// subscriptions/listen(通知を待つ SSE)は受けない。SDK は通知が無くても SSE を開いたままにするため
-			const message = (await req
-				.clone()
-				.json()
-				.catch(() => null)) as { id?: unknown; method?: unknown } | null;
+			const message = body as JsonRpcMessage | null;
 			if (message?.method === 'subscriptions/listen') {
 				return jsonRpcError(message.id, -32601, 'Method not found');
 			}
@@ -88,7 +133,7 @@ export const POST: RequestHandler = async ({ request, url, locals, platform }) =
 				logger: {}
 			}).fetch(req);
 		},
-		{ resource, requiredScopes: REQUIRED_SCOPES }
+		{ resource, requiredScopes: REQUIRED_SCOPES, challengeScopes: CHALLENGE_SCOPES }
 	);
 	return handler(request);
 };
