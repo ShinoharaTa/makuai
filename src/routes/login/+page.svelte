@@ -21,7 +21,7 @@
 
 <section class="login">
 	<div class="card login-card">
-		<h1>はじめる前にログイン</h1>
+		<h1>はじめる前に<wbr />ログイン</h1>
 		<p class="muted">回答や調整の作成には Google アカウントを使います。</p>
 		{#if errorMessage}
 			<p class="error-note">{errorMessage}</p>
@@ -49,6 +49,13 @@
 		gap: 0.6rem;
 		justify-items: center;
 		padding: 2.2rem 2rem;
+	}
+
+	/* 「ン」だけ・「に」の前で折れないよう、<wbr> の位置でだけ折る */
+	.login-card h1 {
+		text-wrap: balance;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
 	}
 
 	.small {

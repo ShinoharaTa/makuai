@@ -10,13 +10,33 @@
 
 	const dayNames = ['日', '月', '火', '水', '木', '金', '土'];
 	let connecting = $state(false);
+	// 編集フォームを開いているルール(一覧は文章 1 行で出し、編集はタップで開く)
+	let editingId = $state<string | null>(null);
+
+	// '1,2,3,4,5' → '月〜金'。3 日以上の連続は「〜」でつなぎ、それ以外は「・」で並べる
+	function formatDays(csv: string): string {
+		const days = [...new Set(csv.split(',').map(Number))].sort((a, b) => a - b);
+		if (days.length === 7) return '毎日';
+		const parts: string[] = [];
+		for (let i = 0; i < days.length; ) {
+			let j = i;
+			while (j + 1 < days.length && days[j + 1] === days[j] + 1) j++;
+			if (j - i >= 2) parts.push(`${dayNames[days[i]]}〜${dayNames[days[j]]}`);
+			else for (let k = i; k <= j; k++) parts.push(dayNames[days[k]]);
+			i = j + 1;
+		}
+		return parts.join('・');
+	}
 
 	// 追加フォームだけ送信後に空へ戻す。編集フォームはリセットすると値が消える(#40)
 	const toastResult: SubmitFunction =
 		({ action }) =>
 		async ({ result, update }) => {
 			await update({ reset: action.search === '?/add' });
-			if (result.type === 'success') toast('反映しました');
+			if (result.type === 'success') {
+				if (action.search === '?/update') editingId = null;
+				toast('反映しました');
+			}
 		};
 
 	async function signOut() {
@@ -53,34 +73,52 @@
 	<ul class="rule-list">
 		{#each data.rules as rule (rule.id)}
 			<li class="card rule-card">
-				<form method="POST" action="?/update" use:enhance={toastResult} class="rule-edit">
-					<input type="hidden" name="rule_id" value={rule.id} />
-					<span class="rule-prefix">🚫</span>
-					<div class="day-row" role="group" aria-label="曜日">
-						{#each dayNames as name, i (i)}
-							<label class="day-choice" class:weekend={i === 0 || i === 6}>
-								<input
-									type="checkbox"
-									name="day"
-									value={i}
-									checked={rule.days.split(',').includes(String(i))}
-								/>
-								<span>{name}</span>
-							</label>
-						{/each}
+				{#if editingId === rule.id}
+					<form method="POST" action="?/update" use:enhance={toastResult} class="rule-edit">
+						<input type="hidden" name="rule_id" value={rule.id} />
+						<div class="day-row" role="group" aria-label="曜日">
+							{#each dayNames as name, i (i)}
+								<label class="day-choice" class:weekend={i === 0 || i === 6}>
+									<input
+										type="checkbox"
+										name="day"
+										value={i}
+										checked={rule.days.split(',').includes(String(i))}
+									/>
+									<span>{name}</span>
+								</label>
+							{/each}
+						</div>
+						<span class="time-pair">
+							<input type="time" name="start_time" value={rule.startTime} required aria-label="開始" />
+							<span>〜</span>
+							<input type="time" name="end_time" value={rule.endTime} required aria-label="終了" />
+							<span class="muted nowrap">は行けない</span>
+						</span>
+						<div class="rule-actions">
+							<button class="btn btn-sm">保存</button>
+							<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingId = null)}>
+								やめる
+							</button>
+						</div>
+					</form>
+				{:else}
+					<p class="rule-summary">
+						<span class="rule-prefix">🚫</span>
+						<span>
+							<span class="nowrap">{formatDays(rule.days)}</span>
+							<span class="nowrap">{rule.startTime}〜{rule.endTime}</span>
+							<span class="muted nowrap">は行けない</span>
+						</span>
+					</p>
+					<div class="rule-actions">
+						<button type="button" class="btn btn-sm" onclick={() => (editingId = rule.id)}>編集</button>
+						<form method="POST" action="?/remove" use:enhance={toastResult}>
+							<input type="hidden" name="rule_id" value={rule.id} />
+							<button class="btn btn-ghost btn-sm">削除</button>
+						</form>
 					</div>
-					<span class="time-pair">
-						<input type="time" name="start_time" value={rule.startTime} required aria-label="開始" />
-						<span>〜</span>
-						<input type="time" name="end_time" value={rule.endTime} required aria-label="終了" />
-						<span class="muted">は行けない</span>
-					</span>
-					<button class="btn btn-sm">保存</button>
-				</form>
-				<form method="POST" action="?/remove" use:enhance={toastResult}>
-					<input type="hidden" name="rule_id" value={rule.id} />
-					<button class="btn btn-ghost btn-sm">削除</button>
-				</form>
+				{/if}
 			</li>
 		{/each}
 	</ul>
@@ -206,10 +244,35 @@
 		font-size: 1.1em;
 	}
 
+	.rule-summary {
+		display: flex;
+		align-items: baseline;
+		gap: 0.5rem;
+		margin: 0;
+		flex: 1 1 12em;
+	}
+
+	.rule-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+
+	.nowrap {
+		white-space: nowrap;
+	}
+
 	.time-pair {
 		display: flex;
 		align-items: center;
 		gap: 0.4rem;
+		flex-wrap: wrap;
+	}
+
+	.time-pair input {
+		width: auto;
+		flex: 1 1 7em;
+		min-width: 0;
 	}
 
 	.add-card {
