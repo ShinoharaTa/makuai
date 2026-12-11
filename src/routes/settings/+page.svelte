@@ -2,6 +2,7 @@
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import { enhance } from '$app/forms';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { tick } from 'svelte';
 	import { authClient } from '$lib/auth-client';
 	import SectionTitle from '$lib/components/SectionTitle.svelte';
 	import { toast } from '$lib/toast.svelte';
@@ -12,6 +13,41 @@
 	let connecting = $state(false);
 	// 編集フォームを開いているルール(一覧は文章 1 行で出し、編集はタップで開く)
 	let editingId = $state<string | null>(null);
+	// 編集の保存に失敗したときのメッセージ。ページ上部ではなく編集中のカード内に出す
+	let editError = $state<string | null>(null);
+	let editForm = $state<HTMLFormElement>();
+
+	// 編集フォームの値が、保存済みのルールから変わっているか
+	function editIsDirty(): boolean {
+		const rule = data.rules.find((r) => r.id === editingId);
+		if (!rule || !editForm) return false;
+		const fd = new FormData(editForm);
+		const days = fd.getAll('day').map(String).sort().join(',');
+		const saved = rule.days.split(',').sort().join(',');
+		return (
+			days !== saved ||
+			fd.get('start_time') !== rule.startTime ||
+			fd.get('end_time') !== rule.endTime
+		);
+	}
+
+	async function openEdit(id: string) {
+		if (editingId && editingId !== id && editIsDirty()) {
+			if (!confirm('編集中のルールに保存していない変更があります。破棄して別のルールを編集しますか?')) return;
+		}
+		editError = null;
+		editingId = id;
+		await tick();
+		editForm?.querySelector<HTMLInputElement>('input:not([type="hidden"])')?.focus();
+	}
+
+	async function closeEdit(focusId: string | null) {
+		editError = null;
+		editingId = null;
+		if (!focusId) return;
+		await tick();
+		document.querySelector<HTMLButtonElement>(`[data-edit-rule="${focusId}"]`)?.focus();
+	}
 
 	// '1,2,3,4,5' → '月〜金'。3 日以上の連続は「〜」でつなぎ、それ以外は「・」で並べる
 	function formatDays(csv: string): string {
@@ -32,10 +68,14 @@
 	const toastResult: SubmitFunction =
 		({ action }) =>
 		async ({ result, update }) => {
+			const isUpdate = action.search === '?/update';
+			editError = null;
 			await update({ reset: action.search === '?/add' });
 			if (result.type === 'success') {
-				if (action.search === '?/update') editingId = null;
+				if (isUpdate) await closeEdit(editingId);
 				toast('反映しました');
+			} else if (isUpdate && result.type === 'failure') {
+				editError = String(result.data?.message ?? '保存できませんでした');
 			}
 		};
 
@@ -65,7 +105,7 @@
 	内容はあなたにしか見えず、他のメンバーには ○× しか伝わりません。
 </p>
 
-{#if form?.message}
+{#if form?.message && !editError}
 	<p class="error-note">{form.message}</p>
 {/if}
 <SectionTitle>登録済みのルール</SectionTitle>
@@ -74,7 +114,13 @@
 		{#each data.rules as rule (rule.id)}
 			<li class="card rule-card">
 				{#if editingId === rule.id}
-					<form method="POST" action="?/update" use:enhance={toastResult} class="rule-edit">
+					<form
+						method="POST"
+						action="?/update"
+						use:enhance={toastResult}
+						class="rule-edit"
+						bind:this={editForm}
+					>
 						<input type="hidden" name="rule_id" value={rule.id} />
 						<div class="day-row" role="group" aria-label="曜日">
 							{#each dayNames as name, i (i)}
@@ -95,9 +141,12 @@
 							<input type="time" name="end_time" value={rule.endTime} required aria-label="終了" />
 							<span class="muted nowrap">は行けない</span>
 						</span>
+						{#if editError}
+							<p class="error-note edit-error" role="alert">{editError}</p>
+						{/if}
 						<div class="rule-actions">
 							<button class="btn btn-sm">保存</button>
-							<button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingId = null)}>
+							<button type="button" class="btn btn-ghost btn-sm" onclick={() => closeEdit(rule.id)}>
 								やめる
 							</button>
 						</div>
@@ -112,7 +161,14 @@
 						</span>
 					</p>
 					<div class="rule-actions">
-						<button type="button" class="btn btn-sm" onclick={() => (editingId = rule.id)}>編集</button>
+						<button
+							type="button"
+							class="btn btn-sm"
+							data-edit-rule={rule.id}
+							onclick={() => openEdit(rule.id)}
+						>
+							編集
+						</button>
 						<form method="POST" action="?/remove" use:enhance={toastResult}>
 							<input type="hidden" name="rule_id" value={rule.id} />
 							<button class="btn btn-ghost btn-sm">削除</button>
@@ -250,6 +306,11 @@
 		gap: 0.5rem;
 		margin: 0;
 		flex: 1 1 12em;
+	}
+
+	.edit-error {
+		flex-basis: 100%;
+		margin: 0;
 	}
 
 	.rule-actions {

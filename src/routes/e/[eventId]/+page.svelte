@@ -14,8 +14,23 @@
 	let submitting = $state(false);
 	let copied = $state(false);
 	let ownerBusy = $state(false);
-	// 狭い画面では長いタイトルを 3 行で省略し、タップで全文を出す
+	// 狭い画面では長いタイトルを 3 行で省略する。実際に省略されたときだけ「全文を見る」を出す
 	let titleExpanded = $state(false);
+	let titleClamped = $state(false);
+	let titleEl = $state<HTMLHeadingElement>();
+	$effect(() => {
+		const el = titleEl;
+		if (!el) return;
+		void data.event.title;
+		const measure = () => {
+			// 展開中は省略されないので、たたんだ状態で測った値を保つ
+			if (!titleExpanded) titleClamped = el.scrollHeight > el.clientHeight + 1;
+		};
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	});
 	// 下書き(未保存の提案)がある状態は最初から「未送信の変更あり」として扱う
 	let dirty = $state(false);
 	$effect(() => {
@@ -118,11 +133,17 @@
 {:else}
 	<div class="event-head">
 		<div>
-			<h1 class:expanded={titleExpanded}>
-				<button type="button" class="title-toggle" onclick={() => (titleExpanded = !titleExpanded)}>
-					{data.event.title}
+			<h1 class="event-title" class:expanded={titleExpanded} bind:this={titleEl}>{data.event.title}</h1>
+			{#if titleClamped}
+				<button
+					type="button"
+					class="title-toggle"
+					aria-expanded={titleExpanded}
+					onclick={() => (titleExpanded = !titleExpanded)}
+				>
+					{titleExpanded ? 'たたむ' : '全文を見る'}
 				</button>
-			</h1>
+			{/if}
 			<p class="muted">
 				{#if data.event.venue}@ {data.event.venue}{/if}
 				{#if data.group}
@@ -435,10 +456,18 @@
 		margin: 0 0 0.2rem;
 	}
 
+	.event-title {
+		overflow-wrap: anywhere;
+	}
+
 	.title-toggle {
 		all: unset;
-		cursor: text;
-		overflow-wrap: anywhere;
+		cursor: pointer;
+		font-size: 0.85em;
+		color: var(--accent-soft);
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
 	}
 
 	.title-toggle:focus-visible {
@@ -451,13 +480,12 @@
 			font-size: 1.3rem;
 		}
 
-		.event-head h1:not(.expanded) .title-toggle {
+		.event-title:not(.expanded) {
 			display: -webkit-box;
 			-webkit-box-orient: vertical;
 			-webkit-line-clamp: 3;
 			line-clamp: 3;
 			overflow: hidden;
-			cursor: pointer;
 		}
 	}
 
