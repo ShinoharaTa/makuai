@@ -23,7 +23,7 @@ MVP 実装済み(2026-07-05)。Google ログイン、イベント作成(日時�
 - Cloudflare Workers + D1 + SvelteKit(adapter-cloudflare)+ Drizzle ORM + Better Auth(Google ログイン、全員アカウント必須)
 - 運用コストゼロ(無料枠内)が必須要件。Firebase 等の別エコシステムは足さない
 - D1/認証インスタンスはシングルトン禁止。`src/hooks.server.ts` でリクエストごとに生成して `locals` へ注入
-- 回答可否・権限のガードは `src/lib/server/guards.ts` に集約。**すべての form action の先頭で検証**(UI の disabled は補助にすぎない)。ステータスに終端はなく(closed は 2026-07-05 に廃止 #14)、回答をブロックするのは suspended のみ。日程確定はステータスと独立した属性で、変更・解除可能
+- 回答可否・権限のガードは `src/lib/server/guards.ts` に集約。**検証と書込は `src/lib/server/services/` に置く。form action は services を呼ぶだけにし、DB へ直接書かない**(UI の disabled は補助にすぎない)。ステータスに終端はなく(closed は 2026-07-05 に廃止 #14)、回答をブロックするのは suspended のみ。日程確定はステータスと独立した属性で、変更・解除可能
 - `use:enhance` は `onsubmit` の `preventDefault()` を無視する。確認ダイアログは enhance コールバックの `cancel()` で実装すること(#13 の教訓)
 
 ## 絶対に守る設計原則
