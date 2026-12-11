@@ -462,6 +462,43 @@ check "21 回目は拒否される" "true" "$(jget "$R" 'String(!!j.result.isErr
 check "拒否された 21 回目は保存も記録もしない" "yes:20" "$(d1_json "SELECT mark FROM answers a JOIN participants p ON a.participant_id=p.id WHERE p.user_id='u_alice' AND a.slot_id='${WS[0]}'" 'r[0].mark'):$(audit_count "user_id='u_alice'")"
 npx wrangler d1 execute makuai --local --command "DELETE FROM mcp_audit WHERE user_id='u_alice'" > /dev/null
 
+# 同時に呼んでも上限(20 件)を超えない(仮の行を書いてから数え直す)
+PIDS=()
+for i in $(seq 1 25); do
+  answer_call "$WAT" "{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"yes\"}]}" > "/tmp/makuai-e2e-par-$i.json" &
+  PIDS+=($!)
+done
+for p in "${PIDS[@]}"; do wait "$p"; done
+PAR_OK=$(for i in $(seq 1 25); do jget "$(cat "/tmp/makuai-e2e-par-$i.json")" 'j.result&&!j.result.isError?1:0'; done | awk '{s+=$1} END{print s+0}')
+PAR_ROWS=$(audit_count "user_id='u_alice'")
+check "25 件を同時に呼んでも、通るのと記録は 20 件以下(通った数 = 記録の数)" "yes:yes" \
+  "$([ "$PAR_OK" -ge 1 ] && [ "$PAR_OK" -le 20 ] && echo yes || echo no):$([ "$PAR_ROWS" = "$PAR_OK" ] && echo yes || echo no)"
+rm -f /tmp/makuai-e2e-par-*.json
+npx wrangler d1 execute makuai --local --command "DELETE FROM mcp_audit WHERE user_id='u_alice'" > /dev/null
+
+# 書込つきで接続 → 連携解除 → 同じクライアントで読み取りだけで再接続: 期限内の旧トークンでも書けない
+C_STEP=$(new_client)
+OLDW=$(jget "$(AUTH_SCOPE="$WSCOPE" connect "$C_STEP")" 'j.access_token')
+check "(解除前の旧トークンには answer_event がある)" "true" "$(jget "$(mcp_call "$OLDW" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')" 'j.result.tools.some(t=>t.name==="answer_event")')"
+STEP_CONSENT=$(d1_json "SELECT id FROM oauth_consent WHERE client_id='$C_STEP' AND user_id='u_alice'" 'r[0].id')
+curl -s -o /dev/null -X POST "$BASE/settings?/revokeConnection" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "consent_id=$STEP_CONSENT"
+connect "$C_STEP" > /dev/null
+check "(読み取りだけで再接続した同意に answers:write が無い)" "no" "$(has 'answers:write' "$(d1_json "SELECT scopes FROM oauth_consent WHERE client_id='$C_STEP'" 'r[0].scopes')")"
+check "旧トークンの tools/list に answer_event が無い(同意の scopes でも絞る)" "false" "$(jget "$(mcp_call "$OLDW" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')" 'j.result.tools.some(t=>t.name==="answer_event")')"
+HDR=$(curl -s -D - -o /dev/null -X POST "$BASE/mcp" -H "Authorization: Bearer $OLDW" -H 'Content-Type: application/json' -H "$MCP_ACCEPT" \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"answer_event\",\"arguments\":{\"event_id\":\"$WEV\",\"marks\":[{\"slot_id\":\"${WS[0]}\",\"mark\":\"no\"}]}}}" | tr -d '\r')
+check "旧トークンの answer_event は HTTP 403 insufficient_scope" "403:yes" "$(echo "$HDR" | head -1 | cut -d' ' -f2):$(has 'error="insufficient_scope"' "$(echo "$HDR" | grep -i '^www-authenticate:')")"
+check "(旧トークンでは保存されない)" "yes" "$(d1_json "SELECT mark FROM answers a JOIN participants p ON a.participant_id=p.id WHERE p.user_id='u_alice' AND a.slot_id='${WS[0]}'" 'r[0].mark')"
+npx wrangler d1 execute makuai --local --command "UPDATE oauth_consent SET scopes='\"[\\\"offline_access\\\"]\"' WHERE client_id='$C_STEP'" > /dev/null
+check "同意に events:read が無ければ、トークンにあっても 403" "403" "$(mcp_status "$OLDW")"
+npx wrangler d1 execute makuai --local --command "DELETE FROM mcp_audit WHERE user_id='u_alice'" > /dev/null
+
+# 要求が answers:write だけのときは外せない(チェックボックスにしない)
+C_WO=$(new_client)
+read -r _ CWO <<< "$(pkce)"
+HTML=$(curl -s "$(AUTH_SCOPE="offline_access answers:write" authorize "$C_WO" "$CWO" -H "Cookie: $ALICE" | cut -d' ' -f2)" -H "Cookie: $ALICE")
+check "answers:write だけの要求ではチェックボックスを出さず、権限の行として出す" "no:yes" "$(has 'type="checkbox"' "$HTML"):$(echo "$HTML" | tr -d '\n\t' | sed 's/<!--[^>]*-->//g' | grep -q '<li[^>]*>あなたの ○△× を登録・変更する</li>' && echo yes || echo no)"
+
 # 同意画面: answers:write はチェックボックス(既定オン)。外して許可すると読み取りだけの接続
 C_RO=$(new_client)
 read -r _ CRO <<< "$(pkce)"

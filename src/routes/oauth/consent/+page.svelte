@@ -10,7 +10,11 @@
 	};
 	const WRITE_SCOPE = 'answers:write';
 
-	// 書き込みは外せる(既定はオン。外すと読み取りだけの接続になる)
+	// 書き込みは外せる(既定はオン。外すと読み取りだけの接続になる)。
+	// 要求が answers:write だけのときは、外すと何も残らないのでチェックボックスにしない
+	const writeOptional = $derived(
+		data.scopes.includes(WRITE_SCOPE) && data.scopes.some((s) => s !== WRITE_SCOPE)
+	);
 	let allowWrite = $state(true);
 	let sending = $state<'accept' | 'deny' | null>(null);
 	let errorMessage = $state('');
@@ -22,7 +26,7 @@
 		errorMessage = '';
 		// 書き込みを外したときだけ、要求から answers:write を除いた範囲を送る(要求に無いものは送れない)
 		const scope =
-			accept && !allowWrite && data.requestedScopes.includes(WRITE_SCOPE)
+			accept && writeOptional && !allowWrite
 				? data.requestedScopes.filter((s) => s !== WRITE_SCOPE).join(' ')
 				: undefined;
 		const { error } = await authClient.oauth2.consent({ accept, scope });
@@ -76,11 +80,11 @@
 				<div class="scopes">
 					<p class="label muted">許可すると、このアプリができること</p>
 					<ul>
-						{#each data.scopes.filter((s) => s !== WRITE_SCOPE) as scope (scope)}
+						{#each writeOptional ? data.scopes.filter((s) => s !== WRITE_SCOPE) : data.scopes as scope (scope)}
 							<li>{SCOPE_LABELS[scope] ?? scope}</li>
 						{/each}
 					</ul>
-					{#if data.scopes.includes(WRITE_SCOPE)}
+					{#if writeOptional}
 						<label class="write-choice">
 							<input type="checkbox" bind:checked={allowWrite} disabled={sending !== null} />
 							<span>

@@ -25,11 +25,53 @@ export type AuditEntry = {
 
 /** 直近 60 秒の記録が 20 件以上なら true(拒否は記録しないので、拒否が続いても窓は延びない) */
 export async function isWriteRateLimited(db: Database, userId: string, now: number): Promise<boolean> {
+	return (await countRecent(db, userId, now)) >= WRITE_RATE_LIMIT;
+}
+
+async function countRecent(db: Database, userId: string, now: number): Promise<number> {
 	const rows = await db
 		.select({ value: count() })
 		.from(mcpAudit)
 		.where(and(eq(mcpAudit.userId, userId), gte(mcpAudit.createdAt, new Date(now - WRITE_RATE_WINDOW_MS))));
-	return (rows[0]?.value ?? 0) >= WRITE_RATE_LIMIT;
+	return rows[0]?.value ?? 0;
+}
+
+/**
+ * 書込の前に枠を 1 つ取る(oauth-register-guard と同じ方式)。書く前に数えて上限なら null(記録しない)。
+ * 通ったら仮の行(outcome は invalid)を書いてから数え直し、上限を超えていればその行を消して null
+ * (同時に来た呼び出しでも上限を超えない)。返した id の行は settleWrite で結果に書き換える
+ */
+export async function reserveWrite(
+	db: Database,
+	entry: Pick<AuditEntry, 'userId' | 'clientId' | 'tool'>,
+	now: number
+): Promise<string | null> {
+	if (await isWriteRateLimited(db, entry.userId, now)) return null;
+	const id = nanoid(21);
+	await db.batch([
+		db.insert(mcpAudit).values({ id, ...entry, eventId: null, outcome: 'invalid', createdAt: new Date(now) }),
+		db.delete(mcpAudit).where(lt(mcpAudit.createdAt, new Date(now - AUDIT_TTL_MS)))
+	]);
+	if ((await countRecent(db, entry.userId, now)) > WRITE_RATE_LIMIT) {
+		await db.delete(mcpAudit).where(eq(mcpAudit.id, id));
+		return null;
+	}
+	return id;
+}
+
+/** 取った枠の行に結果を書く */
+export async function settleWrite(
+	db: Database,
+	id: string,
+	outcome: McpAuditOutcome,
+	eventId: string | null
+): Promise<void> {
+	await db.update(mcpAudit).set({ outcome, eventId }).where(eq(mcpAudit.id, id));
+}
+
+/** 取った枠を返す(記録しない結果のとき) */
+export async function releaseWrite(db: Database, id: string): Promise<void> {
+	await db.delete(mcpAudit).where(eq(mcpAudit.id, id));
 }
 
 /** 1 行記録し、90 日より古い行を消す(Cron は使わない) */

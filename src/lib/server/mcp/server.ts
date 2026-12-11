@@ -5,7 +5,7 @@ import type { McpAuditOutcome } from '../db/schema';
 import { answerEvent } from '../services/answers';
 import type { Actor } from '../services/errors';
 import { findVisibleEvent, listMyEvents, loadVisibleEvent } from '../services/event-reads';
-import { isWriteRateLimited, recordAudit } from '../services/mcp-audit';
+import { releaseWrite, reserveWrite, settleWrite } from '../services/mcp-audit';
 import { answerOutput, eventOutput, listOutput } from './output';
 
 // MCP サーバの組み立て。リクエストごとに作る(グローバルに持たない)。
@@ -140,7 +140,7 @@ export function createMcpServer(db: Database, actor: Actor, grant: McpGrant): Mc
 					MARK_NOTICE +
 					'clear は未回答に戻します。marks に無い候補は変えません。' +
 					'slot_id は get_event で得たものを使ってください。この調整に無い slot_id が 1 つでもあると、何も保存しません。' +
-					'中止された候補への回答は保存せず、ignored_slot_ids で返します。' +
+					'中止された候補への回答は保存せず、ignored_slot_ids で返します(中止の候補だけを送ったときは、何も保存せずエラーになります)。' +
 					'募集停止中の調整には回答できません。' +
 					'回答できるのは get_event で読める調整だけです(まだ回答していない共有 URL の調整への初回の回答は、Web から行ってください)。' +
 					'表示名は変えません(新しく参加するときは makuai のアカウントの名前で表示されます)。',
@@ -162,15 +162,15 @@ export function createMcpServer(db: Database, actor: Actor, grant: McpGrant): Mc
 			guardTool(
 				'answer_event',
 				async ({ event_id, marks }: { event_id: string; marks: { slot_id: string; mark: string }[] }) => {
-					const now = Date.now();
-					// 上限に達したときは記録しない(拒否が続いても窓が延びないように)
-					if (await isWriteRateLimited(db, actor.userId, now)) return toolError(RATE_LIMITED_MESSAGE);
+					// 上限なら記録せずに拒否。通ったら仮の行を書いて枠を取り、あとで結果に書き換える
+					const slot = await reserveWrite(
+						db,
+						{ userId: actor.userId, clientId: grant.clientId, tool: 'answer_event' },
+						Date.now()
+					);
+					if (!slot) return toolError(RATE_LIMITED_MESSAGE);
 					const audit = (outcome: McpAuditOutcome, eventId: string | null) =>
-						recordAudit(
-							db,
-							{ userId: actor.userId, clientId: grant.clientId, tool: 'answer_event', eventId, outcome },
-							now
-						);
+						settleWrite(db, slot, outcome, eventId);
 
 					// 読める範囲は get_event と同じ。見えない調整の ID は記録に残さない
 					const visible = await findVisibleEvent(db, actor, event_id);
@@ -186,9 +186,8 @@ export function createMcpServer(db: Database, actor: Actor, grant: McpGrant): Mc
 						rejectUnknownSlots: true
 					});
 					if (!r.ok) {
-						if (r.error.code !== 'internal') {
-							await audit(r.error.code === 'conflict' ? 'conflict' : 'invalid', eventId);
-						}
+						if (r.error.code === 'internal') await releaseWrite(db, slot);
+						else await audit(r.error.code === 'conflict' ? 'conflict' : 'invalid', eventId);
 						return toolError(r.error.message);
 					}
 					await audit('ok', eventId);

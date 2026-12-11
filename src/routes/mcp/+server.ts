@@ -16,6 +16,7 @@ import {
 	MCP_WRITE_TOOLS,
 	createMcpServer
 } from '$lib/server/mcp/server';
+import { toStringArray } from '$lib/server/services/connections';
 import { isWriteRateLimited, recordAudit } from '$lib/server/services/mcp-audit';
 import type { RequestHandler } from './$types';
 
@@ -54,7 +55,7 @@ export const POST: RequestHandler = async ({ request, url, locals, platform }) =
 		async (req, claims) => {
 			// JWT は失効させられないので、同意が消えていたら(連携の解除)期限内でも止める
 			const consent = await locals.db
-				.select({ id: oauthConsent.id })
+				.select({ id: oauthConsent.id, scopes: oauthConsent.scopes })
 				.from(oauthConsent)
 				.where(
 					and(eq(oauthConsent.userId, String(claims.sub)), eq(oauthConsent.clientId, String(claims.azp)))
@@ -70,14 +71,19 @@ export const POST: RequestHandler = async ({ request, url, locals, platform }) =
 			// actor はトークンの sub だけから作る
 			const actor = { userId: String(claims.sub) };
 			const clientId = String(claims.azp);
-			const granted = new Set(typeof claims.scope === 'string' ? claims.scope.split(' ') : []);
-			const canWrite = granted.has(MCP_WRITE_SCOPE);
+			// 使える権限は、トークンの scope と今の同意の scopes の両方にあるものだけ。
+			// 解除 → 同じクライアントで狭い権限でつなぎ直すと同意の行は残るが、期限内の旧トークンは広い scope を持つため
+			const tokenScopes = new Set(typeof claims.scope === 'string' ? claims.scope.split(' ') : []);
+			const consentScopes = new Set(toStringArray(consent[0].scopes));
+			const allowed = (scope: string) => tokenScopes.has(scope) && consentScopes.has(scope);
+			if (!REQUIRED_SCOPES.every(allowed)) throw createInsufficientScopeError(CHALLENGE_SCOPES);
+			const canWrite = allowed(MCP_WRITE_SCOPE);
 
 			const body = (await req
 				.clone()
 				.json()
 				.catch(() => null)) as unknown;
-			// answers:write の無いトークンで書込ツールを呼んだら、SDK に渡す前に HTTP 403 + insufficient_scope。
+			// answers:write の無いトークン(または同意)で書込ツールを呼んだら、SDK に渡す前に HTTP 403 + insufficient_scope。
 			// ツールの結果として返すと、クライアントが再同意を始めない
 			const deniedTool = canWrite ? null : writeToolCall(body);
 			if (deniedTool) {
