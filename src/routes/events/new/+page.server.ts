@@ -40,6 +40,7 @@ export const actions: Actions = {
 		);
 		if (!r.ok) return actionFailure(r.error);
 
-		redirect(303, `/e/${r.value.eventId}`);
+		// 作成直後だけ共有カードの文言を変える(表示後にクライアントで ?created=1 を消す)
+		redirect(303, `/e/${r.value.eventId}?created=1`);
 	}
 };

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
+	import { afterNavigate, invalidateAll, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
+	import { onMount, tick } from 'svelte';
 	import MarkSelector from '$lib/components/MarkSelector.svelte';
 	import SectionTitle from '$lib/components/SectionTitle.svelte';
 	import StatusChip from '$lib/components/StatusChip.svelte';
@@ -12,7 +13,6 @@
 	let { data, form } = $props();
 
 	let submitting = $state(false);
-	let copied = $state(false);
 	let ownerBusy = $state(false);
 	// 狭い画面では長いタイトルを 3 行で省略する。実際に省略されたときだけ「全文を見る」を出す
 	let titleExpanded = $state(false);
@@ -74,10 +74,62 @@
 		return best;
 	});
 
+	// 共有する URL。LINE で開かれたとき外部ブラウザへ回す(アプリ内ブラウザでは Google ログインが通らないため)
+	const shareUrl = $derived(page.url.origin + `/e/${data.event.id}?openExternalBrowser=1`);
+
+	// 作成直後(?created=1)は文言を変える。SSR でも同じ表示にするため初期値は URL から取る
+	let justCreated = $state(page.url.searchParams.get('created') === '1');
+	// 主催者は、作成直後と、自分以外の回答がまだ無いあいだ、共有カードを主ボタンとして出す
+	const showShareCard = $derived(
+		data.authed &&
+			data.isOwner &&
+			(justCreated || (others.length === 0 && data.event.status === 'open'))
+	);
+	// コピーに失敗したとき、カードの外でも URL を選べるように出す
+	let urlFallback = $state(false);
+	let urlInput = $state<HTMLInputElement>();
+
+	// LINE のアプリ内ブラウザ(UA に Line/)では、ティーザーで外部ブラウザを案内する
+	let inLineApp = $state(false);
+
+	onMount(() => {
+		inLineApp = /\bLine\//.test(navigator.userAgent);
+	});
+
+	// 再読込や URL のコピーで「できました」が再び出ないよう、表示したら消す。
+	// 初回表示の afterNavigate はルーターの初期化完了より前に呼ばれるので、tick() を待ってから行う
+	afterNavigate(async () => {
+		if (!page.url.searchParams.has('created')) return;
+		await tick();
+		const url = new URL(page.url);
+		url.searchParams.delete('created');
+		replaceState(url, page.state);
+	});
+
+	async function shareEvent() {
+		if (navigator.share) {
+			try {
+				await navigator.share({ title: data.event.title, url: shareUrl });
+				return;
+			} catch (e) {
+				// 共有シートを閉じただけならエラーにしない
+				if (e instanceof DOMException && e.name === 'AbortError') return;
+			}
+		}
+		await copyShareUrl();
+	}
+
 	async function copyShareUrl() {
-		await navigator.clipboard.writeText(page.url.origin + `/e/${data.event.id}`);
-		copied = true;
-		setTimeout(() => (copied = false), 2000);
+		try {
+			await navigator.clipboard.writeText(shareUrl);
+			toast('URL をコピーしました');
+		} catch {
+			urlFallback = true;
+			toast('コピーできませんでした。表示した URL を長押ししてコピーしてください', { kind: 'error' });
+			await tick();
+			urlInput?.focus();
+			urlInput?.select();
+		}
 	}
 
 	// 主催者クイック操作(manage のアクションへ POST → 成功したら再読込)
@@ -128,6 +180,9 @@
 				Google でログインして回答する
 			</a>
 			<p class="muted small">回答にはログインが必要です。みんなの回答もログイン後に見られます。</p>
+			{#if inLineApp}
+				<p class="line-note small">LINE の中ではログインできないことがあります。Safari / Chrome で開いてください。</p>
+			{/if}
 		</div>
 	</section>
 {:else}
@@ -187,14 +242,48 @@
 		</div>
 	{/if}
 
+	{#if showShareCard}
+		<section class="card share-card" aria-labelledby="share-title">
+			<p class="share-title" id="share-title">
+				{justCreated ? 'できました! メンバーに送りましょう' : 'メンバーに URL を送って、回答を集めましょう'}
+			</p>
+			<button type="button" class="btn btn-primary share-main" onclick={shareEvent}>
+				LINE などで送る
+			</button>
+			<div class="share-url-row">
+				<input
+					type="text"
+					class="share-url"
+					readonly
+					value={shareUrl}
+					aria-label="共有 URL"
+					bind:this={urlInput}
+					onfocus={(e) => e.currentTarget.select()}
+				/>
+				<button type="button" class="btn btn-sm" onclick={copyShareUrl}>コピー</button>
+			</div>
+		</section>
+	{/if}
+
 	<div class="toolbar">
-		<button class="btn btn-sm" onclick={copyShareUrl}>
-			{copied ? 'コピーしました!' : '共有 URL をコピー'}
-		</button>
+		{#if !showShareCard}
+			<button class="btn btn-sm" onclick={shareEvent}>URL を送る</button>
+		{/if}
 		{#if data.isOwner}
 			<a href="/e/{data.event.id}/manage" class="btn btn-sm">主催者メニュー</a>
 		{/if}
 	</div>
+	{#if urlFallback && !showShareCard}
+		<input
+			type="text"
+			class="share-url share-url-fallback"
+			readonly
+			value={shareUrl}
+			aria-label="共有 URL"
+			bind:this={urlInput}
+			onfocus={(e) => e.currentTarget.select()}
+		/>
+	{/if}
 
 	{#if data.isOwner}
 		<!-- 主催者の高頻度操作(候補の編集・削除は主催者メニューへ) -->
@@ -381,8 +470,9 @@
 					{/each}
 				</tbody>
 			</table>
-			{#if others.length === 0}
-				<p class="muted">まだあなただけです。共有 URL を送ってみんなの回答を集めましょう。</p>
+			<!-- 主催者には上の共有カードが出るので、ここは主催者でない人向けの文言だけ -->
+			{#if others.length === 0 && !data.isOwner}
+				<p class="muted">回答が集まるのを待ちましょう。</p>
 			{/if}
 		</div>
 
@@ -455,6 +545,10 @@
 
 	.small {
 		font-size: 0.8em;
+	}
+
+	.line-note {
+		color: var(--maybe);
 	}
 
 	.event-head {
@@ -539,6 +633,41 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.6rem;
+	}
+
+	.share-card {
+		display: grid;
+		gap: 0.8rem;
+		margin: 1rem 0;
+		border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	}
+
+	.share-title {
+		margin: 0;
+		font-weight: 700;
+		font-size: 1.05em;
+	}
+
+	.share-main {
+		justify-content: center;
+		min-height: 48px;
+		font-size: 1.02em;
+	}
+
+	.share-url-row {
+		display: flex;
+		gap: 0.5rem;
+		align-items: center;
+	}
+
+	.share-url {
+		min-width: 0;
+		flex: 1;
+		color: var(--text-dim);
+	}
+
+	.share-url-fallback {
+		margin: -0.4rem 0 1rem;
 	}
 
 	.toolbar {
