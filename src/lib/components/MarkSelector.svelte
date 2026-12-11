@@ -8,7 +8,8 @@
 		includeClear = false,
 		compact = false,
 		disabled = false,
-		label
+		label,
+		describedby = undefined
 	}: {
 		/** ラジオグループの name(例: slot_<id>) */
 		name: string;
@@ -16,42 +17,67 @@
 		value?: Mark;
 		/** ルール/カレンダー由来の下書き(未回答時のみ有効) */
 		suggested?: 'yes' | 'no';
-		/** 「−(未回答に戻す)」の選択肢を出すか */
+		/** 選択中をもう一度押すと未回答に戻せるか(戻した行は clear を送る) */
 		includeClear?: boolean;
 		/** 記号のみの詰めた表示(マトリクスのセル内など) */
 		compact?: boolean;
 		disabled?: boolean;
 		label: string;
+		/** 操作の説明(凡例など)の要素 id */
+		describedby?: string;
 	} = $props();
 
-	const choices = $derived([
+	const choices = [
 		{ value: 'yes', symbol: '○', label: '行ける' },
 		{ value: 'maybe', symbol: '△', label: 'たぶん' },
-		{ value: 'no', symbol: '×', label: '無理' },
-		...(includeClear ? [{ value: 'clear', symbol: '−', label: '未回答' }] : [])
-	]);
+		{ value: 'no', symbol: '×', label: '行けない' }
+	];
 
-	function isChecked(choice: string): boolean {
-		if (value) return value === choice;
-		if (suggested) return suggested === choice;
-		return includeClear && choice === 'clear';
+	// 選択中の記号。押すと上書きし、保存後などで value / suggested が変わったら追従する
+	let selected = $derived<string | undefined>(value ?? suggested);
+
+	// 選択中の記号をもう一度押すと未回答に戻す。
+	// 選択が変わらないラジオは input を出さないので、保存バーのために自分で通知する
+	function clear(input: HTMLInputElement) {
+		selected = undefined;
+		input.checked = false;
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+
+	function toggle(e: MouseEvent & { currentTarget: HTMLInputElement }) {
+		const input = e.currentTarget;
+		if (includeClear && selected === input.value) clear(input);
+		else selected = input.value;
+	}
+
+	// 選択中のラジオで Space を押しても click にならないので、キーボードでも戻せるようにする
+	function toggleByKey(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+		if (e.key !== ' ' || !includeClear || selected !== e.currentTarget.value) return;
+		e.preventDefault();
+		clear(e.currentTarget);
 	}
 </script>
 
-<div class="mark-group" class:compact role="radiogroup" aria-label={label}>
+<div class="mark-group" class:compact role="radiogroup" aria-label={label} aria-describedby={describedby}>
 	{#each choices as choice (choice.value)}
 		<label class="mark-choice mark-choice-{choice.value}">
 			<input
 				type="radio"
 				{name}
 				value={choice.value}
-				checked={isChecked(choice.value)}
+				checked={selected === choice.value}
 				{disabled}
+				onclick={toggle}
+				onkeydown={toggleByKey}
 				aria-label="{label} {choice.label}"
 			/>
 			<span>{compact ? choice.symbol : `${choice.symbol} ${choice.label}`}</span>
 		</label>
 	{/each}
+	{#if includeClear && selected === undefined}
+		<!-- 未回答の行は従来どおり clear を送る -->
+		<input type="hidden" {name} value="clear" {disabled} />
+	{/if}
 </div>
 
 <style>
@@ -79,17 +105,17 @@
 	}
 
 	.mark-group.compact {
-		gap: 0.25rem;
+		gap: 6px;
 	}
 
 	.mark-group.compact .mark-choice span {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 2em;
-		height: 2em;
+		width: 40px;
+		height: 40px;
 		padding: 0;
-		font-size: 0.95em;
+		font-size: 1.05em;
 	}
 
 	.mark-choice input:disabled + span {
@@ -119,13 +145,6 @@
 		background: var(--no);
 		border-color: var(--no);
 		color: #17121f;
-		font-weight: 700;
-	}
-
-	.mark-choice-clear input:checked + span {
-		background: var(--surface-2);
-		border-color: var(--text-dim);
-		color: var(--text-dim);
 		font-weight: 700;
 	}
 
