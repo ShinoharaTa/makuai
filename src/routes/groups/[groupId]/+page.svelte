@@ -91,7 +91,7 @@
 	</div>
 
 	<SectionTitle>グループ設定</SectionTitle>
-	<form method="POST" action="?/rename" use:enhance>
+	<form method="POST" action="?/rename" use:enhance={() => ({ update }) => update({ reset: false })}>
 		<div class="card rename-card">
 			<input type="text" name="name" value={data.group.name} required maxlength="60" />
 			<button class="btn">名前を変更</button>

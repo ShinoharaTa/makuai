@@ -9,7 +9,8 @@ export function withConfirm(message: string): SubmitFunction {
 			return;
 		}
 		return async ({ update }) => {
-			await update();
+			// 入力欄を残す(#40)。リセットすると選択中のラジオが外れる
+			await update({ reset: false });
 		};
 	};
 }
