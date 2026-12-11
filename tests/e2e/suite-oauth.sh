@@ -76,6 +76,9 @@ connect() { # connect <client_id> -> トークン応答 JSON(認可 → 同意 �
   code=$(jget "$(consent "$loc")" 'new URL(j.url).searchParams.get("code")')
   exchange "$1" "$code" "$v"
 }
+has() { # has <文字列> <本文> -> yes / no
+  case "$2" in *"$1"*) echo yes ;; *) echo no ;; esac
+}
 mcp_status() { # mcp_status <access_token> -> /mcp の HTTP コード
   curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H "Authorization: Bearer $1" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
@@ -220,13 +223,12 @@ check "同じコードの 2 回目は invalid_grant" "invalid_grant" "$(jget "$(
 check "再利用されたコードから出たリフレッシュトークンは使えなくなる" "invalid_grant" "$(jget "$(refresh "$CIDX" "$RTX")" 'j.error')"
 check "返したリフレッシュトークンの平文が DB に無い" "0" "$(d1_json "SELECT COUNT(*) c FROM oauth_refresh_token WHERE token='$RT'" 'r[0].c')"
 
-echo "== O8. /mcp(スタブ)"
+echo "== O8. /mcp の認証"
 HDR=$(curl -s -D - -o /dev/null -X POST "$BASE/mcp" -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
 check "トークンなしの /mcp は 401" "401" "$(echo "$HDR" | head -1 | cut -d' ' -f2)"
 check "WWW-Authenticate に resource_metadata=" "yes" "$(echo "$HDR" | grep -i '^www-authenticate:' | grep -q 'resource_metadata=' && echo yes || echo no)"
 CODE=$(mcp_status "$AT")
 check "トークンつきの /mcp は 401 でも 403 でもない" "200" "$CODE"
-check "スタブは -32601 を返す" "-32601" "$(jget "$(curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":7,"method":"tools/list"}')" 'j.error.code+(j.id===7?"":"(id mismatch)")')"
 check "GET /mcp は 405" "405" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/mcp" -H "Authorization: Bearer $AT")"
 check "別オリジンの Origin つき /mcp は 403" "403" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Origin: https://evil.example' -H 'Content-Type: application/json' --data '{}')"
 TAMPER=$(echo "$AT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{s=s.trim();const i=s.length-5;console.log(s.slice(0,i)+(s[i]==="A"?"B":"A")+s.slice(i+1))})')
@@ -240,6 +242,94 @@ RESIGNED=$(node tests/e2e/sign-jwt.mjs "$SECRET" "$KID" "$PK" "$CLAIMS")
 check "(同じ鍵で作り直したトークンは通る = 鍵の扱いが正しい)" "200" "$(mcp_status "$RESIGNED")"
 check "別の aud のトークンは 401" "401" "$(mcp_status "$WRONG_AUD")"
 check "期限切れのトークンは 401" "401" "$(mcp_status "$EXPIRED")"
+
+echo "== O8b. MCP のツール(list_my_events / get_event)"
+MCP_ACCEPT='Accept: application/json, text/event-stream'
+mcp_call() { # mcp_call <access_token> <JSON 本文> -> 応答の本文
+  curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H "$MCP_ACCEPT" --data-binary "$2"
+}
+tool_call() { # tool_call <access_token> <ツール名> <引数 JSON> -> 応答の本文
+  mcp_call "$1" "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}"
+}
+INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}'
+HDR=$(curl -s -D - -o /tmp/makuai-e2e-mcp.json -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" \
+  -H 'Content-Type: application/json' -H "$MCP_ACCEPT" --data-binary "$INIT")
+check "initialize は 200" "200" "$(echo "$HDR" | head -1 | cut -d' ' -f2)"
+check "initialize の応答は JSON(SSE ではない)" "yes" "$(echo "$HDR" | grep -i '^content-type:' | grep -q 'application/json' && echo yes || echo no)"
+check "initialize の serverInfo.name が makuai" "makuai:1" "$(jget "$(cat /tmp/makuai-e2e-mcp.json)" 'j.result.serverInfo.name+":"+j.id')"
+check "notifications/initialized は 202" "202" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" \
+  -H 'Content-Type: application/json' -H "$MCP_ACCEPT" --data '{"jsonrpc":"2.0","method":"notifications/initialized"}')"
+check "ping は空の結果" "{}" "$(jget "$(mcp_call "$AT" '{"jsonrpc":"2.0","id":2,"method":"ping"}')" 'j.result')"
+TOOLS=$(mcp_call "$AT" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+check "tools/list は 2 つ" "get_event,list_my_events" "$(jget "$TOOLS" 'j.result.tools.map(t=>t.name).sort().join(",")')"
+check "ツールの説明に「利用者が書いたデータ」の注意がある" "true,true" "$(jget "$TOOLS" 'j.result.tools.map(t=>t.description.includes("利用者が書いたデータ")).join(",")')"
+MODERN_META='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"e2e","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}'
+MTOOLS=$(curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Content-Type: application/json' -H "$MCP_ACCEPT" \
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/list' \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\",\"params\":{$MODERN_META}}")
+check "2026-07-28 版の形(initialize なし・ヘッダつき)でも tools/list が 2 つ" "get_event,list_my_events" "$(jget "$MTOOLS" 'j.result.tools.map(t=>t.name).sort().join(",")')"
+MCALL=$(curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Content-Type: application/json' -H "$MCP_ACCEPT" \
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: list_my_events' \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"list_my_events\",\"arguments\":{},$MODERN_META}}")
+check "2026-07-28 版の形で list_my_events を呼べる" "Asia/Tokyo" "$(jget "$MCALL" 'j.result.structuredContent.timezone')"
+check "不正な JSON は -32700" "-32700" "$(jget "$(mcp_call "$AT" '{"jsonrpc":')" 'j.error.code')"
+
+# fixture: アリスの調整(ボブ・キャロルが回答)/ アリスの過去に確定した調整 / ボブだけの調整(アリスは無関係)
+MEV=$(create_event $'E2E MCP\n\u202e一覧\u200b' 2027-06-01 2027-06-01 2027-06-02)
+read -r -a MS <<< "$(slots_of "$MEV")"
+curl -s -o /dev/null -X POST "$BASE/e/$MEV?/answer" -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode "slot_${MS[0]}=yes" --data-urlencode "slot_${MS[1]}=maybe" --data-urlencode "slot_${MS[2]}=no"
+curl -s -o /dev/null -X POST "$BASE/e/$MEV?/answer" -H "Cookie: $CAROL" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode "slot_${MS[0]}=yes" --data-urlencode "slot_${MS[1]}=no" --data-urlencode "display_name=キャロ"
+curl -s -o /dev/null -X POST "$BASE/e/$MEV/manage?/updateInfo" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode $'title=E2E MCP\n\u202e一覧\u200b' --data-urlencode 'venue=会場' --data-urlencode 'memo=秘密のメモ'
+PEV=$(create_event 'E2E MCP 過去' 2020-01-01 2020-01-01 2020-01-02)
+curl -s -o /dev/null -X POST "$BASE/e/$PEV/manage?/confirm" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode "slot_id=$(slots_of "$PEV" | cut -d' ' -f1)"
+BEV=$(curl -s -o /dev/null -w '%{redirect_url}' -X POST "$BASE/events/new?/create" -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode 'title=E2E MCP ボブだけ' --data-urlencode 'slot_date=2027-06-01' --data-urlencode 'slot_time=13:00' | sed 's|.*/e/||; s|?.*||')
+check "(fixture を作れた)" "yes" "$([ -n "$MEV" ] && [ -n "$PEV" ] && [ -n "$BEV" ] && echo yes || echo no)"
+
+LIST=$(tool_call "$AT" list_my_events '{}')
+LROW="j.result.structuredContent.events.find(e=>e.event_id===\"$MEV\")"
+check "list_my_events に fixture の調整が出る(主催・候補 3・回答 2)" "owner:3:2:open" \
+  "$(jget "$LIST" "[$LROW.my_role,$LROW.slot_count,$LROW.participant_count,$LROW.status].join(\":\")")"
+check "一覧のタイトルから改行・双方向制御・ゼロ幅文字が除かれる" "E2E MCP 一覧" "$(jget "$LIST" "$LROW.title")"
+check "一覧の text は structuredContent と同じ内容" "true" "$(jget "$LIST" 'JSON.stringify(JSON.parse(j.result.content[0].text))===JSON.stringify(j.result.structuredContent)')"
+check "一覧に timezone: Asia/Tokyo" "Asia/Tokyo" "$(jget "$LIST" 'j.result.structuredContent.timezone')"
+check "既定では過去に確定した調整を含めない" "false" "$(jget "$LIST" "j.result.structuredContent.events.some(e=>e.event_id===\"$PEV\")")"
+check "他人だけの調整は一覧に出ない" "false" "$(jget "$LIST" "j.result.structuredContent.events.some(e=>e.event_id===\"$BEV\")")"
+check "一覧にメモ・参加者名が無い" "no:no:no" "$(has '秘密のメモ' "$LIST"):$(has 'ボブ' "$LIST"):$(has 'memo' "$LIST")"
+LISTP=$(tool_call "$AT" list_my_events '{"include_past":true}')
+check "include_past: true で過去に確定した調整も出る" "true" "$(jget "$LISTP" "j.result.structuredContent.events.some(e=>e.event_id===\"$PEV\"&&e.confirmed.date===\"2020-01-01\")")"
+
+EV=$(tool_call "$AT" get_event "{\"event_id\":\"$MEV\"}")
+WEB=$(curl -s "$BASE/e/$MEV" -H "Cookie: $ALICE")
+WEB_COUNTS=$(echo "$WEB" | grep -o 'count-yes[^>]*>○[0-9]*\|count-maybe[^>]*>△[0-9]*' | sed 's/.*[○△]//' | paste -sd, -)
+check "(Web の集計を読めた)" "2,0,0,1,0,0" "$WEB_COUNTS"
+check "get_event の ○△ の人数が Web の集計と一致" "$WEB_COUNTS" "$(jget "$EV" 'j.result.structuredContent.slots.flatMap(s=>[s.counts.yes,s.counts.maybe]).join(",")')"
+check "get_event の参加者数が Web と一致" "$(echo "$WEB" | grep -o 'class="person-name[ "]' | wc -l | tr -d ' ')" "$(jget "$EV" 'j.result.structuredContent.participants.length')"
+check "参加者は表示名と回答だけ(表示名の上書きも反映)" "ボブ:yes,maybe,no|キャロ:yes,no" \
+  "$(jget "$EV" "j.result.structuredContent.participants.map(p=>p.name+':'+[\"${MS[0]}\",\"${MS[1]}\",\"${MS[2]}\"].map(s=>p.answers[s]).filter(Boolean).join(',')).join('|')")"
+check "参加者の項目は name と answers だけ" "answers,name" "$(jget "$EV" 'Object.keys(j.result.structuredContent.participants[0]).sort().join(",")')"
+check "timezone・メモ・自分の回答(未回答は null)・役割" "Asia/Tokyo:秘密のメモ:null:owner" \
+  "$(jget "$EV" '[j.result.structuredContent.timezone,j.result.structuredContent.memo,j.result.structuredContent.my_answers,j.result.structuredContent.my_role].map(String).join(":")')"
+check "get_event のタイトルも整えてある" "E2E MCP 一覧" "$(jget "$EV" 'j.result.structuredContent.title')"
+check "応答に @・内部 ID(u_)・アイコン URL が無い" "no:no:no" "$(has '@' "$LIST$EV"):$(has 'u_' "$LIST$EV"):$(has 'googleusercontent' "$LIST$EV")"
+EVB=$(tool_call "$AT" get_event "{\"event_id\":\"$BEV\"}")
+EVX=$(tool_call "$AT" get_event '{"event_id":"no_such_event"}')
+check "他人の調整はツールのエラー" "true" "$(jget "$EVB" 'j.result.isError')"
+check "他人の調整と存在しない ID は同じエラー" "$(jget "$EVX" 'JSON.stringify(j.result)')" "$(jget "$EVB" 'JSON.stringify(j.result)')"
+check "存在しない ID でも HTTP は 200" "200" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" \
+  -H 'Content-Type: application/json' -H "$MCP_ACCEPT" --data '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_event","arguments":{"event_id":"no_such_event"}}}')"
+BEV2=$(curl -s -o /dev/null -w '%{redirect_url}' -X POST "$BASE/events/new?/create" -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode 'title=E2E MCP ボブ主催' --data-urlencode 'slot_date=2027-06-03' --data-urlencode 'slot_time=13:00' | sed 's|.*/e/||; s|?.*||')
+curl -s -o /dev/null -X POST "$BASE/e/$BEV2?/answer" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "slot_$(slots_of "$BEV2")=maybe"
+EV2=$(tool_call "$AT" get_event "{\"event_id\":\"$BEV2\"}")
+check "回答した他人の調整は読める(役割 participant・自分の回答つき)" "participant:maybe" "$(jget "$EV2" 'j.result.structuredContent.my_role+":"+Object.values(j.result.structuredContent.my_answers).join()')"
+check "回答した他人の調整は一覧にも出る" "participant" "$(jget "$(tool_call "$AT" list_my_events '{}')" "j.result.structuredContent.events.find(e=>e.event_id===\"$BEV2\").my_role")"
+NOSCOPE=$(node tests/e2e/sign-jwt.mjs "$SECRET" "$KID" "$PK" "$(jget "$CLAIMS" 'JSON.stringify({...j,scope:"offline_access"})')")
+check "events:read の無いトークンは 403" "403" "$(mcp_status "$NOSCOPE")"
 
 echo "== O9. リフレッシュと同意の取り消し"
 TOK2=$(refresh "$CID" "$RT")
@@ -285,9 +375,6 @@ consent_page() { # consent_page <client_id> <redirect_uri> -> "<同意画面の 
   local v c
   read -r v c <<< "$(pkce)"
   AUTH_REDIRECT="$2" authorize "$1" "$c" -H "Cookie: $ALICE" | cut -d' ' -f2
-}
-has() { # has <文字列> <本文> -> yes / no
-  case "$2" in *"$1"*) echo yes ;; *) echo no ;; esac
 }
 
 echo "== O11. 同意画面(/oauth/consent)"

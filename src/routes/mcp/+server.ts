@@ -1,14 +1,21 @@
 import { error } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { requireMcpAuth } from '@better-auth/mcp';
+import {
+	WebStandardStreamableHTTPServerTransport,
+	createMcpHandler,
+	isLegacyRequest
+} from '@modelcontextprotocol/server';
 import { mcpResource } from '$lib/server/auth';
 import { oauthConsent } from '$lib/server/db/schema';
+import { MCP_REQUIRED_SCOPES, createMcpServer } from '$lib/server/mcp/server';
 import type { RequestHandler } from './$types';
 
 // MCP(リモート、Streamable HTTP)の入口。Bearer トークンだけで認証する(Cookie は hooks で見ていない)。
-// いまはスタブ: 認証が通れば「メソッドなし」を返す。ツールは次の PR で足す。
+// ステートレス: リクエストごとにサーバを作り、JSON で 1 回答える(SSE・セッションなし)。GET は 405。
+// 2026-07-28 版の形と、initialize から始める旧来の形の両方を受ける(@modelcontextprotocol/server)。
 
-const REQUIRED_SCOPES = ['events:read'];
+const REQUIRED_SCOPES = MCP_REQUIRED_SCOPES;
 
 function jsonRpcError(id: unknown, code: number, message: string, status = 200, headers?: HeadersInit) {
 	return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: id ?? null }), {
@@ -40,13 +47,38 @@ export const POST: RequestHandler = async ({ request, url, locals, platform }) =
 				});
 			}
 
-			let body: { id?: unknown } | null = null;
-			try {
-				body = await req.json();
-			} catch {
-				return jsonRpcError(null, -32700, 'Parse error');
+			// actor はトークンの sub だけから作る
+			const actor = { userId: String(claims.sub) };
+			const factory = () => createMcpServer(locals.db, actor);
+			// 本文・ヘッダ(Authorization)はログに出さない(JSON の構文エラーの文言は本文の一部を含むので出さない)
+			const onerror = (e: Error) =>
+				console.error('[mcp]', e.name, e instanceof SyntaxError ? '' : e.message);
+
+			// initialize から始める旧来(2025 年版)の形。SDK の既定の受け口は SSE で返すので、
+			// JSON で返すトランスポートを自分でつなぐ(ステートレス: セッション ID を出さない)
+			if (await isLegacyRequest(req)) {
+				const server = factory();
+				const transport = new WebStandardStreamableHTTPServerTransport({
+					sessionIdGenerator: undefined,
+					enableJsonResponse: true
+				});
+				transport.onerror = onerror;
+				await server.connect(transport);
+				try {
+					return await transport.handleRequest(req);
+				} finally {
+					void transport.close().catch(() => {});
+					void server.close().catch(() => {});
+				}
 			}
-			return jsonRpcError(body?.id, -32601, 'まだツールはありません');
+			// 2026-07-28 版の形(リクエストごとの _meta つき)。手前で毎回作るので、作るたびに出る
+			// SDK の診断(responseMode: 'json' の注意)は捨てる。エラーは onerror で出る
+			return createMcpHandler(factory, {
+				legacy: 'reject',
+				responseMode: 'json',
+				onerror,
+				logger: {}
+			}).fetch(req);
 		},
 		{ resource, requiredScopes: REQUIRED_SCOPES }
 	);
