@@ -6,6 +6,7 @@ import { actionFailure } from '$lib/server/action-failure';
 import { ngRules } from '$lib/server/db/schema';
 import { redirectToLogin } from '$lib/server/redirect';
 import { listConnections, revokeConnection } from '$lib/server/services/connections';
+import { listRecentWrites } from '$lib/server/services/mcp-audit';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
@@ -20,6 +21,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		calendarConnected: await hasCalendarConnection(locals.db, locals.user!.id),
 		calendarScope: CALENDAR_SCOPE,
 		connections: await listConnections(locals.db, { userId: locals.user!.id }),
+		recentWrites: await listRecentWrites(locals.db, { userId: locals.user!.id }),
 		account: {
 			name: locals.user!.name,
 			email: locals.user!.email,

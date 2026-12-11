@@ -12,8 +12,9 @@ export interface AuthEnv {
 	GOOGLE_CLIENT_SECRET: string;
 }
 
-// MCP クライアント(/mcp)向け OAuth のスコープ。PR5 で 'answers:write' を足す
-export const MCP_SCOPES = ['offline_access', 'events:read'];
+// MCP クライアント(/mcp)向け OAuth のスコープ。answers:write は同意画面で外せる(外すと読み取りだけの接続)。
+// 足したときは、登録済みクライアントの scopes(登録時の写し)もマイグレーションで更新する(0006)
+export const MCP_SCOPES = ['offline_access', 'events:read', 'answers:write'];
 
 // コネクタに入れる URL と完全一致させる(トークンの aud になる)
 export function mcpResource(env: Pick<AuthEnv, 'BETTER_AUTH_URL'>) {

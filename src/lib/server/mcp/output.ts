@@ -1,3 +1,4 @@
+import type { AnswerResult } from '../services/answers';
 import type { MyEventSummary, EventRole } from '../services/event-reads';
 import type { EventDetail } from '../events';
 import type { EventRow } from '../guards';
@@ -112,5 +113,24 @@ export function eventOutput(
 			answers: { ...(detail.marks[p.id] ?? {}) }
 		})),
 		my_answers: me ? { ...(detail.marks[me.id] ?? {}) } : null
+	};
+}
+
+export type AnswerOutput = {
+	event_id: string;
+	/** ○△× を保存した候補 */
+	saved_slot_ids: string[];
+	/** 未回答に戻した候補 */
+	cleared_slot_ids: string[];
+	/** 中止された候補(保存していない) */
+	ignored_slot_ids: string[];
+};
+
+export function answerOutput(eventId: string, result: AnswerResult): AnswerOutput {
+	return {
+		event_id: eventId,
+		saved_slot_ids: [...result.savedSlotIds],
+		cleared_slot_ids: [...result.clearedSlotIds],
+		ignored_slot_ids: [...result.ignoredSlotIds]
 	};
 }

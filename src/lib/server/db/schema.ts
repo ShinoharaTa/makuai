@@ -178,3 +178,29 @@ export const oauthRegisterLog = sqliteTable(
 		index('oauth_register_log_created_idx').on(table.createdAt)
 	]
 );
+
+// MCP の書込ツールの記録(#75)。成功と拒否を 1 行ずつ。設定画面の「書き込みの記録」と、書込のレート制限に使う。
+// 自由文(ツールの引数・エラー文言など)のカラムは作らない。90 日より古い行は書くついでに消す
+export const MCP_AUDIT_OUTCOMES = ['ok', 'denied_scope', 'conflict', 'invalid'] as const;
+export type McpAuditOutcome = (typeof MCP_AUDIT_OUTCOMES)[number];
+
+export const mcpAudit = sqliteTable(
+	'mcp_audit',
+	{
+		id: text('id').primaryKey(), // nanoid(21)
+		userId: text('user_id')
+			.notNull()
+			.references(() => user.id, { onDelete: 'cascade' }),
+		// クライアントが掃除されても記録は残す(外部キーにしない)
+		clientId: text('client_id').notNull(),
+		tool: text('tool').notNull(),
+		// 見えない・存在しない調整への呼び出しは NULL(入力の文字列をそのまま残さない)
+		eventId: text('event_id'),
+		outcome: text('outcome', { enum: MCP_AUDIT_OUTCOMES }).notNull(),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull()
+	},
+	(table) => [
+		index('mcp_audit_user_created_idx').on(table.userId, table.createdAt),
+		index('mcp_audit_created_idx').on(table.createdAt)
+	]
+);
