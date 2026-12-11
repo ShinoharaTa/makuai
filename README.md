@@ -89,6 +89,8 @@ npx auth generate --config scripts/auth-cli-config.ts --output src/lib/server/db
 ### クライアント登録(DCR)の上限と掃除
 
 `POST /api/auth/oauth2/register` は未ログインで叩ける。`src/hooks.server.ts` が先に受けて検査してから Better Auth に渡す。
+クライアントを作る・変える口はこれだけにしてある(Cookie で叩ける `/oauth2/create-client` `/oauth2/update-client`
+`/oauth2/delete-client` `/oauth2/client/rotate-secret` `/oauth2/client/rotate-keys` は `auth.ts` の `disabledPaths` で 404)。
 
 | 決まり | 値 | 変える場所 |
 |---|---|---|
@@ -98,8 +100,8 @@ npx auth generate --config scripts/auth-cli-config.ts --output src/lib/server/db
 | 戻り先 | `https:`(ループバック以外)か、`http:` の `localhost` / `127.0.0.1` / `[::1]` だけ | 同上 |
 | 掃除 | 持ち主なし・登録から 7 日超・生きているリフレッシュトークンなしのクライアントを、登録が成功したついでに消す(1 回 50 件)。24 時間より古い登録記録と、期限切れのリフレッシュトークン(1 回 200 件)も消す | `src/lib/server/services/oauth-clients.ts` |
 
-IP は平文で保存しない(`BETTER_AUTH_SECRET` を鍵にした HMAC。IPv6 は先頭 64 ビットで数える)。
-拒否した要求は D1 に書かない。ロゴ・URL・`jwks_uri` などの項目は保存せずに落とす。
+IP は平文で保存しない(`BETTER_AUTH_SECRET` を鍵にした HMAC。IPv6 は先頭 64 ビットで数える。IP が取れない・読めないときは 1 つのバケットにまとめて数える)。
+上限は「記録を 1 行書いてから数える」ので、同時に来た要求でも超えない。拒否した要求・登録に失敗した要求の記録はその場で消す(D1 に残さない)。ロゴ・URL・`jwks_uri` などの項目は保存せずに落とす。
 
 ## ブランチ運用
 

@@ -116,12 +116,24 @@ check "ログイン済みで登録しても user_id は NULL" "null" "$(d1_json 
 OUT=$(register '{"redirect_uris":["http://example.com/cb"]}')
 check "http の非ループバックの戻り先は 400 invalid_redirect_uri" "400:invalid_redirect_uri" "$(echo "$OUT" | head -1):$(jget "$(echo "$OUT" | tail -n +2)" 'j.error')"
 
+echo "== O3b. Cookie で叩けるクライアント登録・変更の API は閉じている"
+BEFORE=$(d1_json "SELECT COUNT(*) c FROM oauth_client" 'r[0].c')
+for P in create-client update-client delete-client client/rotate-secret client/rotate-keys; do
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/auth/oauth2/$P" -H "Cookie: $ALICE" -H "$ORIGIN" \
+    -H 'Content-Type: application/json' --data-binary "{\"client_id\":\"$CID\",\"redirect_uris\":[\"https://example.com/cb\"],\"client_name\":\"x\",\"grant_types\":[\"client_credentials\"],\"update\":{\"client_name\":\"y\"}}")
+  check "Cookie つき POST /oauth2/$P は 404" "404" "$CODE"
+done
+check "閉じた API で oauth_client の行は増えない" "$BEFORE" "$(d1_json "SELECT COUNT(*) c FROM oauth_client" 'r[0].c')"
+check "閉じた API で既存クライアントは消えない・変わらない" "1:E2E Reg" "$(d1_json "SELECT COUNT(*) || ':' || MAX(name) n FROM oauth_client WHERE client_id='$CID'" 'r[0].n')"
+
 echo "== O4. 本文の大きさ"
 BEFORE=$(d1_json "SELECT (SELECT COUNT(*) FROM oauth_client) || ':' || (SELECT COUNT(*) FROM oauth_register_log) n" 'r[0].n')
 BIG=$(node -e 'const base={redirect_uris:["http://127.0.0.1/callback"],client_name:"x",pad:""};const s=JSON.stringify(base);base.pad="a".repeat(4097-s.length);console.log(JSON.stringify(base))')
 check "(4,097 バイトの本文を作れている)" "4097" "$(printf %s "$BIG" | wc -c | tr -d ' ')"
 OUT=$(register "$BIG")
 check "4,097 バイトの本文は 400" "400" "$(echo "$OUT" | head -1)"
+OUT=$(register "$BIG" -H 'Transfer-Encoding: chunked')
+check "Content-Length なし(chunked)の 4,097 バイトの本文も 400" "400" "$(echo "$OUT" | head -1)"
 AFTER=$(d1_json "SELECT (SELECT COUNT(*) FROM oauth_client) || ':' || (SELECT COUNT(*) FROM oauth_register_log) n" 'r[0].n')
 check "oauth_client と oauth_register_log の行数が変わらない" "$BEFORE" "$AFTER"
 
@@ -138,6 +150,20 @@ HDR=$(curl -s -D - -o /dev/null -X POST "$BASE/api/auth/oauth2/register" -H 'Con
 check "11 回目は 429" "429" "$(echo "$HDR" | head -1 | cut -d' ' -f2)"
 check "429 に Retry-After: 3600" "3600" "$(echo "$HDR" | grep -i '^retry-after:' | cut -d' ' -f2 | tr -d '\r')"
 check "429 の前後で oauth_register_log の行数が同じ" "$BEFORE" "$(d1_json "SELECT COUNT(*) c FROM oauth_register_log" 'r[0].c')"
+clear_register_log
+# 同時に来た要求でも上限を超えて通らない(先に記録を書いてから数える)
+PAR=$(mktemp -d)
+for i in $(seq 1 20); do
+  curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/auth/oauth2/register" \
+    -H 'Content-Type: application/json' --data-binary "$LOOPBACK_REG" > "$PAR/$i" &
+done
+wait
+PAR_OK=$(cat "$PAR"/* | grep -o 201 | wc -l | tr -d ' ')
+PAR_429=$(cat "$PAR"/* | grep -o 429 | wc -l | tr -d ' ')
+rm -rf "$PAR"
+check "20 並列の登録で 201 は 10 件以下" "yes" "$([ "$PAR_OK" -le 10 ] && echo yes || echo "no($PAR_OK)")"
+check "20 並列の残りは 429" "20" "$((PAR_OK + PAR_429))"
+check "並列のあと oauth_register_log は 201 の件数だけ" "$PAR_OK" "$(d1_json "SELECT COUNT(*) c FROM oauth_register_log" 'r[0].c')"
 clear_register_log
 NOWMS=$(node -e 'console.log(Date.now())')
 npx wrangler d1 execute makuai --local --command "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200) INSERT INTO oauth_register_log (id, ip_hash, created_at) SELECT 'g' || i, printf('%032d', i), $NOWMS FROM n" > /dev/null

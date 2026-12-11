@@ -141,19 +141,26 @@ function expandIpv6(ip: string): string[] | null {
 	return parts.map((p) => p.toLowerCase().padStart(4, '0'));
 }
 
-/** 数える単位の IP。IPv6 は先頭 64 ビットに丸める(1 人が /64 をまるごと持つことが多いため) */
-export function normalizeIp(ip: string): string {
-	const v = ip.trim();
-	if (!v.includes(':')) return v;
+/** IP が無い・読めないときにまとめて数えるバケット */
+export const UNKNOWN_IP_BUCKET = 'unknown';
+
+/**
+ * 数える単位の IP。IPv6 は先頭 64 ビットに丸める(1 人が /64 をまるごと持つことが多いため)。
+ * 無い・形が崩れている値は UNKNOWN_IP_BUCKET にまとめる(例外にしない)
+ */
+export function normalizeIp(ip: string | null | undefined): string {
+	const v = typeof ip === 'string' ? ip.trim() : '';
+	if (!v) return UNKNOWN_IP_BUCKET;
+	if (!v.includes(':')) return /^\d{1,3}(\.\d{1,3}){3}$/.test(v) ? v : UNKNOWN_IP_BUCKET;
 	// IPv4 射影アドレス(::ffff:1.2.3.4)は IPv4 として数える
 	const mapped = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
 	if (mapped) return mapped[1];
 	const parts = expandIpv6(v.replace(/^\[|\]$/g, '').split('%')[0]);
-	return parts ? `${parts.slice(0, 4).join(':')}::/64` : v;
+	return parts ? `${parts.slice(0, 4).join(':')}::/64` : UNKNOWN_IP_BUCKET;
 }
 
 /** HMAC-SHA256(鍵 BETTER_AUTH_SECRET、値は IP)の 16 進 32 文字。IP の平文は保存しない */
-export async function hashIp(secret: string, ip: string): Promise<string> {
+export async function hashIp(secret: string, ip: string | null | undefined): Promise<string> {
 	const enc = new TextEncoder();
 	const key = await crypto.subtle.importKey(
 		'raw',
@@ -169,7 +176,10 @@ export async function hashIp(secret: string, ip: string): Promise<string> {
 		.slice(0, 32);
 }
 
-/** 登録を受けてよいか。読むだけで、何も書かない */
+/**
+ * 自分の登録記録を書いたあとに呼び、上限を超えていないかを数える(自分の 1 行も数に入る)。
+ * 先に書いてから数えるので、同時に来た要求どうしでも上限を超えて通らない
+ */
 export async function registrationLimit(
 	db: Database,
 	ipHash: string,
@@ -184,16 +194,23 @@ export async function registrationLimit(
 				gt(oauthRegisterLog.createdAt, new Date(now - REGISTER_IP_WINDOW_MS))
 			)
 		);
-	if (byIp.n >= REGISTER_LIMIT_PER_IP) return 'ip';
+	if (byIp.n > REGISTER_LIMIT_PER_IP) return 'ip';
 	const [all] = await db
 		.select({ n: count() })
 		.from(oauthRegisterLog)
 		.where(gt(oauthRegisterLog.createdAt, new Date(now - REGISTER_GLOBAL_WINDOW_MS)));
-	if (all.n >= REGISTER_LIMIT_GLOBAL) return 'global';
+	if (all.n > REGISTER_LIMIT_GLOBAL) return 'global';
 	return 'ok';
 }
 
-/** 登録が成功したあとに 1 行書く */
-export async function recordRegistration(db: Database, ipHash: string, now: number): Promise<void> {
-	await db.insert(oauthRegisterLog).values({ id: nanoid(), ipHash, createdAt: new Date(now) });
+/** 登録を受ける前に 1 行書き、その id を返す */
+export async function recordRegistration(db: Database, ipHash: string, now: number): Promise<string> {
+	const id = nanoid();
+	await db.insert(oauthRegisterLog).values({ id, ipHash, createdAt: new Date(now) });
+	return id;
+}
+
+/** 拒否した・登録に失敗した要求の記録を消す */
+export async function deleteRegistration(db: Database, id: string): Promise<void> {
+	await db.delete(oauthRegisterLog).where(eq(oauthRegisterLog.id, id));
 }

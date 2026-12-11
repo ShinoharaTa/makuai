@@ -5,6 +5,7 @@ import { createDb, type Database } from '$lib/server/db';
 import { createAuth, type Auth } from '$lib/server/auth';
 import {
 	MAX_REGISTRATION_BODY_BYTES,
+	deleteRegistration,
 	hashIp,
 	recordRegistration,
 	registrationLimit,
@@ -39,26 +40,43 @@ function registrationError(status: number, error: RegistrationError, description
 	return json({ error, error_description: description }, { status });
 }
 
+// 本文を上限 + 1 バイトまで読む。超えたらそこで読むのをやめて null
+async function readBodyCapped(request: Request, max: number): Promise<string | null> {
+	if (!request.body) return '';
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.byteLength;
+		if (size > max) {
+			reader.releaseLock();
+			return null;
+		}
+		chunks.push(value);
+	}
+	const buf = new Uint8Array(size);
+	let offset = 0;
+	for (const c of chunks) {
+		buf.set(c, offset);
+		offset += c.byteLength;
+	}
+	return new TextDecoder().decode(buf);
+}
+
 // POST /api/auth/oauth2/register(未認証の動的クライアント登録)。
-// 大きさ → 上限 → 本文の作り直し → Cookie / Authorization を外して Better Auth へ → 201 なら記録と掃除。
-// 拒否のときは D1 に何も書かない。
+// 大きさ → 本文の作り直し → 記録を 1 行書いてから上限確認 → Cookie / Authorization を外して Better Auth へ
+// → 201 なら掃除、それ以外なら記録を消す。
+// 先に書いてから数えるのは、同時に来た要求で上限を超えないため。拒否のときは D1 に何も残さない。
 async function handleRegistration(event: RequestEvent, db: Database, auth: Auth, secret: string) {
 	const declared = Number(event.request.headers.get('content-length') ?? '0');
 	if (declared > MAX_REGISTRATION_BODY_BYTES) {
 		return registrationError(400, 'invalid_client_metadata', 'request body is too large');
 	}
-	const raw = await event.request.text();
-	if (new TextEncoder().encode(raw).byteLength > MAX_REGISTRATION_BODY_BYTES) {
+	const raw = await readBodyCapped(event.request, MAX_REGISTRATION_BODY_BYTES);
+	if (raw === null) {
 		return registrationError(400, 'invalid_client_metadata', 'request body is too large');
-	}
-
-	const now = Date.now();
-	const ipHash = await hashIp(secret, event.getClientAddress());
-	if ((await registrationLimit(db, ipHash, now)) !== 'ok') {
-		return json(
-			{ error: 'temporarily_unavailable', error_description: 'too many registrations' },
-			{ status: 429, headers: { 'Retry-After': '3600' } }
-		);
 	}
 
 	let parsed: unknown;
@@ -70,23 +88,49 @@ async function handleRegistration(event: RequestEvent, db: Database, auth: Auth,
 	const result = sanitizeRegistration(parsed);
 	if (!result.ok) return registrationError(400, result.error, result.description);
 
+	// cf-connecting-ip が無いと getClientAddress は null を返す(環境によっては例外)。
+	// そのときは normalizeIp が固定のバケットにまとめる
+	let address: string | null = null;
+	try {
+		address = event.getClientAddress();
+	} catch {
+		address = null;
+	}
+	const now = Date.now();
+	const ipHash = await hashIp(secret, address);
+	const logId = await recordRegistration(db, ipHash, now);
+	if ((await registrationLimit(db, ipHash, now)) !== 'ok') {
+		await deleteRegistration(db, logId);
+		return json(
+			{ error: 'temporarily_unavailable', error_description: 'too many registrations' },
+			{ status: 429, headers: { 'Retry-After': '3600' } }
+		);
+	}
+
 	// ログイン中の人が叩いても「持ち主なし」の登録にする(掃除の条件を 1 つにするため)
 	const headers = new Headers(event.request.headers);
 	headers.delete('cookie');
 	headers.delete('authorization');
 	headers.delete('content-length');
 	headers.set('content-type', 'application/json');
-	const response = await auth.handler(
-		new Request(event.request.url, { method: 'POST', headers, body: JSON.stringify(result.body) })
-	);
+	let response: Response;
+	try {
+		response = await auth.handler(
+			new Request(event.request.url, { method: 'POST', headers, body: JSON.stringify(result.body) })
+		);
+	} catch (e) {
+		await deleteRegistration(db, logId);
+		throw e;
+	}
 
-	if (response.status === 201) {
-		try {
-			await recordRegistration(db, ipHash, now);
-			await cleanupOAuthClients(db, now);
-		} catch (e) {
-			console.error('[oauth-register] record/cleanup failed:', e instanceof Error ? e.message : e);
-		}
+	if (response.status !== 201) {
+		await deleteRegistration(db, logId);
+		return response;
+	}
+	try {
+		await cleanupOAuthClients(db, now);
+	} catch (e) {
+		console.error('[oauth-register] cleanup failed:', e instanceof Error ? e.message : e);
 	}
 	return response;
 }

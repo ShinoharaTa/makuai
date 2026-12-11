@@ -27,8 +27,17 @@ export function createAuth(db: Database, env: AuthEnv) {
 		baseURL: env.BETTER_AUTH_URL,
 		secret: env.BETTER_AUTH_SECRET,
 		database: drizzleAdapter(db, { provider: 'sqlite', schema }),
-		// mcp() は jwt の /token と set-auth-jwt ヘッダを使わない
-		disabledPaths: ['/token'],
+		disabledPaths: [
+			// mcp() は jwt の /token と set-auth-jwt ヘッダを使わない
+			'/token',
+			// クライアントの登録・変更は /oauth2/register(hooks.server.ts で検査済み)だけにする。
+			// 以下はログイン済みの Cookie で叩けて、登録の守りを通らないので閉じる
+			'/oauth2/create-client',
+			'/oauth2/update-client',
+			'/oauth2/delete-client',
+			'/oauth2/client/rotate-secret',
+			'/oauth2/client/rotate-keys'
+		],
 		socialProviders: {
 			google: {
 				clientId: env.GOOGLE_CLIENT_ID,

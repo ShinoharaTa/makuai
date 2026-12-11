@@ -156,4 +156,12 @@ describe('hashIp', () => {
 		expect(await hashIp('s', '2001:db8:1:2::1')).not.toBe(await hashIp('s', '2001:db8:1:3::1'));
 		expect(normalizeIp('::ffff:10.0.0.1')).toBe('10.0.0.1');
 	});
+
+	it('IP が無い・不正なら例外にせず固定のバケットで数える(cf-connecting-ip なし)', async () => {
+		for (const ip of [null, undefined, '', '  ', 'not-an-ip', '1.2.3', 'zz::1::2']) {
+			expect(normalizeIp(ip)).toBe('unknown');
+		}
+		expect(await hashIp('s', null)).toBe(await hashIp('s', 'garbage'));
+		expect(await hashIp('s', null)).toMatch(/^[0-9a-f]{32}$/);
+	});
 });
