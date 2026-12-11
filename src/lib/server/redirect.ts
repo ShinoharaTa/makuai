@@ -11,7 +11,10 @@ export function safeRedirectTo(raw: string | null): string {
 		const base = 'https://makuai.invalid';
 		const u = new URL(raw, base);
 		if (u.origin !== base) return '/';
-		return u.pathname + u.search + u.hash;
+		const out = u.pathname + u.search + u.hash;
+		// `/..//evil` などは正規化すると `//evil` になる。正規化後も同じ検査をする
+		if (!out.startsWith('/') || out[1] === '/' || out[1] === '\\') return '/';
+		return out;
 	} catch {
 		return '/';
 	}
