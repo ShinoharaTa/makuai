@@ -74,10 +74,11 @@
 			return async ({ result }: { result: { type: string } }) => {
 				ownerBusy = false;
 				await invalidateAll();
-				if (result.type === 'failure') {
-					toast('操作できませんでした。主催者メニューから確認してください', { kind: 'error' });
-				} else {
+				// 通信断・セッション切れ(error / redirect)を成功と見なさない
+				if (result.type === 'success') {
 					toast('反映しました');
+				} else {
+					toast('操作できませんでした。主催者メニューから確認してください', { kind: 'error' });
 				}
 			};
 		};
