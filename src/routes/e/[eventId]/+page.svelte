@@ -141,8 +141,22 @@
 			</span>
 		</div>
 	{/if}
+	<!-- 停止の案内はここ 1 か所。主催者には待たせる文言ではなく再開ボタンを出す -->
 	{#if data.event.status === 'suspended'}
-		<div class="notice-banner">⏸ ただいま募集停止中。候補の調整が終わるまで、回答は一時お休みです。</div>
+		<div class="notice-banner">
+			{#if data.isOwner}
+				<span>⏸ 募集を止めています。再開すると、またみんなが回答できます。</span>
+				<form
+					method="POST"
+					action="/e/{data.event.id}/manage?/reopen"
+					use:enhance={ownerAction()}
+				>
+					<button class="btn btn-sm btn-primary" disabled={ownerBusy}>▶ 再開する</button>
+				</form>
+			{:else}
+				<span>⏸ {data.blockedReason}</span>
+			{/if}
+		</div>
 	{/if}
 
 	<div class="toolbar">
@@ -344,9 +358,6 @@
 					disabled={Boolean(data.blockedReason)}
 				/>
 			</label>
-			{#if data.blockedReason}
-				<p class="muted">{data.blockedReason}</p>
-			{/if}
 		</div>
 
 		{#if dirty && !data.blockedReason}
@@ -449,6 +460,11 @@
 		padding: 0.8rem 1.2rem;
 		margin: 1rem 0;
 		color: var(--text-dim);
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.6rem;
 	}
 
 	.toolbar {
