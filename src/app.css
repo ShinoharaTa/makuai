@@ -51,6 +51,13 @@ button {
 	font: inherit;
 }
 
+/* 16px 未満だと iOS Safari がフォーカス時に拡大するため、入力欄は 16px を下限にする */
+input,
+textarea,
+select {
+	font-size: max(16px, 1em);
+}
+
 input[type='text'],
 input[type='date'],
 input[type='time'],
