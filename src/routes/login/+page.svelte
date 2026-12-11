@@ -19,6 +19,9 @@
 	}
 </script>
 
+<!-- Google から「戻る」で bfcache 復帰したとき、接続中のままにしない -->
+<svelte:window onpageshow={() => (signingIn = false)} />
+
 <section class="login">
 	<div class="card login-card">
 		<h1>はじめる前に<wbr />ログイン</h1>
