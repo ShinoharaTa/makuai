@@ -24,6 +24,8 @@ export interface DashboardEvent {
 	venue: string | null;
 	status: EventStatus;
 	isOwner: boolean;
+	/** 自分が回答者(participant)として参加しているか */
+	isParticipant: boolean;
 	/** 自分がメンバーであるグループ経由の場合のみグループ名が入る(ゲストには見せない) */
 	groupName: string | null;
 	createdAt: number; // epoch ms(ソート用)
@@ -148,6 +150,7 @@ export async function loadDashboard(db: Database, userId: string): Promise<Dashb
 			venue: event.venue,
 			status: event.status,
 			isOwner,
+			isParticipant: participantId !== null,
 			groupName: event.groupId ? (groupNameById.get(event.groupId) ?? null) : null,
 			createdAt: event.createdAt.getTime(),
 			activeSlots,
