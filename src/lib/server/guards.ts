@@ -5,15 +5,27 @@ import { events } from './db/schema';
 
 export type EventRow = typeof events.$inferSelect;
 
-export async function loadEventOr404(db: Database, eventId: string): Promise<EventRow> {
+export const EVENT_NOT_FOUND_MESSAGE = 'この調整は見つかりませんでした';
+export const NOT_OWNER_MESSAGE = 'この操作は主催者だけができます';
+
+export async function findEvent(db: Database, eventId: string): Promise<EventRow | null> {
 	const event = await db.query.events.findFirst({ where: eq(events.id, eventId) });
-	if (!event) throw error(404, 'この調整は見つかりませんでした');
+	return event ?? null;
+}
+
+export function isOwner(event: EventRow, userId: string): boolean {
+	return event.ownerId === userId;
+}
+
+export async function loadEventOr404(db: Database, eventId: string): Promise<EventRow> {
+	const event = await findEvent(db, eventId);
+	if (!event) throw error(404, EVENT_NOT_FOUND_MESSAGE);
 	return event;
 }
 
 export function requireOwner(event: EventRow, user: { id: string } | null): void {
-	if (!user || event.ownerId !== user.id) {
-		throw error(403, 'この操作は主催者だけができます');
+	if (!user || !isOwner(event, user.id)) {
+		throw error(403, NOT_OWNER_MESSAGE);
 	}
 }
 

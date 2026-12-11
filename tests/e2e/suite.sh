@@ -451,5 +451,86 @@ GN=$(d1_json "SELECT group_id gi FROM events WHERE id='$GEV'" "r[0].gi ?? 'null'
 check "events.group_id が NULL に戻る" "null" "$GN"
 
 echo
+echo "=== 管理操作の特性テスト ==="
+# services への切り出し(#48)の前後で挙動が変わらないことを固定する
+
+K=$(create_event '特性テスト' 2026-12-01 2026-12-01 2026-12-02)
+read -r -a KSLOTS <<< "$(slots_of "$K")"
+K1=${KSLOTS[0]}
+
+echo "== 35. updateInfo"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K/manage?/updateInfo" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode 'title=特性テスト改' --data-urlencode 'venue=会場' --data-urlencode 'memo=')
+check "主催者の updateInfo は 200" "200" "$CODE"
+TITLE=$(d1_json "SELECT title FROM events WHERE id='$K'" "r[0].title")
+check "title が変わる" "特性テスト改" "$TITLE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K/manage?/updateInfo" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode 'title=  ')
+check "title 空の updateInfo は 400" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K/manage?/updateInfo" \
+  -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode 'title=乗っ取り')
+check "非主催者の updateInfo は 403" "403" "$CODE"
+
+echo "== 36. addSlot"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K/manage?/addSlot" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode 'date=2026-12-03' --data-urlencode 'start_time=19:00' --data-urlencode 'label=追加')
+check "addSlot は 200" "200" "$CODE"
+CNT=$(d1_json "SELECT COUNT(*) c FROM slots WHERE event_id='$K'" "r[0].c")
+check "候補が 1 行増える" "4" "$CNT"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K/manage?/addSlot" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode 'date=2026-12-03' --data-urlencode 'start_time=19:00' --data-urlencode 'label=追加')
+check "同じ日時・ラベルの addSlot は 400" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K/manage?/addSlot" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode 'date=2026/12/04' --data-urlencode 'start_time=19:00' --data-urlencode 'label=')
+check "日付不正の addSlot は 400" "400" "$CODE"
+
+echo "== 37. unconfirm / 存在しないイベント"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K/manage?/unconfirm" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data "")
+check "未確定での unconfirm は 409" "409" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/no-such-event/manage?/suspend" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data "")
+check "存在しないイベントの suspend は 404" "404" "$CODE"
+
+echo "== 38. create の入力検証"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/events/new?/create" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode 'title=' \
+  --data-urlencode 'slot_date=2027-01-01' --data-urlencode 'slot_time=13:00' --data-urlencode 'slot_label=')
+check "title 空の create は 400" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/events/new?/create" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode 'title=候補なし' \
+  --data-urlencode 'slot_date=' --data-urlencode 'slot_time=' --data-urlencode 'slot_label=')
+check "候補 0 件の create は 400" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/events/new?/create" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode 'title=候補重複' \
+  --data-urlencode 'slot_date=2027-01-01' --data-urlencode 'slot_time=13:00' --data-urlencode 'slot_label=昼' \
+  --data-urlencode 'slot_date=2027-01-01' --data-urlencode 'slot_time=13:00' --data-urlencode 'slot_label=昼')
+check "候補重複の create は 400" "400" "$CODE"
+KLOC=$(curl -s -o /dev/null -w '%{redirect_url}' -X POST "$BASE/groups?/create" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode 'name=特性テスト組')
+KGID=${KLOC##*/groups/}
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/events/new?/create" \
+  -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode 'title=部外者' --data-urlencode "group_id=$KGID" \
+  --data-urlencode 'slot_date=2027-01-01' --data-urlencode 'slot_time=13:00' --data-urlencode 'slot_label=')
+check "メンバーでない group_id の create は 403" "403" "$CODE"
+# run.sh のフィクスチャ投入は groups を消さないので、作ったグループは消しておく
+curl -s -o /dev/null -X POST "$BASE/groups/$KGID?/deleteGroup" -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data ""
+
+echo "== 39. answer / leave の入力検証"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K?/answer" \
+  -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "slot_$K1=foo")
+check "不正な値の answer は 400" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K?/answer" \
+  -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" --data "")
+check "何も送らない answer は 400" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$K?/leave" \
+  -H "Cookie: $CAROL" -H "$ORIGIN" -H "$ACCEPT" --data "")
+check "参加していない人の leave は 409" "409" "$CODE"
+
+echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
