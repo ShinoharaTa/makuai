@@ -122,6 +122,9 @@
 	}
 </script>
 
+<!-- Google から「戻る」で bfcache 復帰したとき、接続中のままにしない -->
+<svelte:window onpageshow={() => (signingIn = false)} />
+
 <svelte:head>
 	<title>{data.event.title} — 幕間 makuai</title>
 	<meta name="description" content={ogDescription} />
@@ -149,18 +152,6 @@
 					一番乗りで回答しよう
 				{/if}
 			</p>
-			<!-- 候補の日時だけ見せる(誰が行けるかはログイン後) -->
-			{#if data.slots.length > 0}
-				<ul class="teaser-slots" aria-label="候補の日時">
-					{#each data.slots as slot, i (i)}
-						<li class:cancelled={slot.isCancelled}>
-							<span class="slot-text">{formatSlot({ ...slot, label: '' })}</span>
-							{#if slot.label}<span class="slot-text slot-label">{slot.label}</span>{/if}
-							{#if slot.isCancelled}<span class="chip chip-cancelled">中止</span>{/if}
-						</li>
-					{/each}
-				</ul>
-			{/if}
 			{#if signInError}
 				<p class="error-note">{signInError}</p>
 			{/if}
@@ -174,6 +165,18 @@
 				{signingIn ? '接続中…' : 'Google でログインして回答する'}
 			</a>
 			<p class="muted small">回答にはログインが必要です。みんなの回答もログイン後に見られます。</p>
+			<!-- 候補の日時だけ見せる(誰が行けるかはログイン後) -->
+			{#if data.slots.length > 0}
+				<ul class="teaser-slots" aria-label="候補の日時">
+					{#each data.slots as slot, i (i)}
+						<li class:cancelled={slot.isCancelled}>
+							<span class="slot-text">{formatSlot({ ...slot, label: '' })}</span>
+							{#if slot.label}<span class="slot-text slot-label">{slot.label}</span>{/if}
+							{#if slot.isCancelled}<span class="chip chip-cancelled">中止</span>{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
 		</div>
 	</section>
 {:else}
