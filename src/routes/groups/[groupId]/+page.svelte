@@ -159,9 +159,11 @@
 		border-color: var(--accent);
 	}
 
+	/* 幅が足りないときは会場名・ステータスを次の行へ回し、タイトルを縦に細く折らない */
 	.event-title {
 		font-weight: 700;
-		flex: 1;
+		flex: 1 1 12em;
+		overflow-wrap: anywhere;
 	}
 
 	.member-card {
