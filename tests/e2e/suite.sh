@@ -161,7 +161,11 @@ echo
 echo "=== ダッシュボード編 ==="
 A=$(create_event 'ダッシュ検証A 部分回答' 2026-09-01 2026-09-01 2026-09-02)
 read -r -a AS <<< "$(slots_of "$A")"
-C=$(create_event 'ダッシュ検証C 確定済み' 2026-10-01 2026-10-01 2026-10-02)
+# 「将来の確定」は実行日から相対で作る(固定日付だと期限切れで落ちる #44)
+C_D1=$(node -e 'const d=new Date(Date.now()+60*864e5);console.log(d.toISOString().slice(0,10))')
+C_D2=$(node -e 'const d=new Date(Date.now()+61*864e5);console.log(d.toISOString().slice(0,10))')
+C_LABEL=$(node -e 'const d=new Date(Date.now()+60*864e5);console.log(`${d.getUTCMonth()+1}/${d.getUTCDate()}(${"日月火水木金土"[d.getUTCDay()]}) 13:00`)')
+C=$(create_event 'ダッシュ検証C 確定済み' "$C_D1" "$C_D1" "$C_D2")
 read -r -a CS <<< "$(slots_of "$C")"
 D=$(create_event 'ダッシュ検証D 過去分' 2026-01-10 2026-01-10 2026-01-11)
 read -r -a DS <<< "$(slots_of "$D")"
@@ -176,7 +180,7 @@ curl -s -o /dev/null -X POST "$BASE/e/$D/manage?/confirm" -H "Cookie: $ALICE" -H
 echo "== 14. 参加者のダッシュボード"
 DASH=$(curl -s "$BASE/" -H "Cookie: $BOB")
 check "参加予定に将来確定+○" "yes" "$(echo "$DASH" | grep -q '参加予定' && echo "$DASH" | grep -q 'ダッシュ検証C' && echo yes || echo no)"
-check "確定日時が出る" "yes" "$(echo "$DASH" | grep -q '10/1(木) 13:00' && echo yes || echo no)"
+check "確定日時が出る" "yes" "$(echo "$DASH" | grep -qF "$C_LABEL" && echo yes || echo no)"
 check "未回答バッジ(未回答 2)" "yes" "$(echo "$DASH" | grep -q '未回答 2' && echo yes || echo no)"
 check "クイック回答フォームは出ない(#32で廃止)" "yes" "$(echo "$DASH" | grep -q "action=\"/e/$A?/answer\"" && echo no || echo yes)"
 check "過去のイベントに過去分" "yes" "$(echo "$DASH" | grep -q '過去のイベント' && echo "$DASH" | grep -q 'ダッシュ検証D' && echo yes || echo no)"
@@ -334,7 +338,7 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/e/$C/calendar.ics" -H "Cook
 check "確定済みイベントの .ics は 200" "200" "$CODE"
 ICS=$(curl -s "$BASE/e/$C/calendar.ics" -H "Cookie: $BOB")
 check "SUMMARY にタイトル" "yes" "$(echo "$ICS" | grep -q 'SUMMARY:ダッシュ検証C 確定済み' && echo yes || echo no)"
-check "DTSTART が JST→UTC 変換(10/1 13:00 JST = 04:00Z)" "yes" "$(echo "$ICS" | grep -q 'DTSTART:20261001T040000Z' && echo yes || echo no)"
+check "DTSTART が JST→UTC 変換(13:00 JST = 04:00Z)" "yes" "$(echo "$ICS" | grep -q "DTSTART:${C_D1//-/}T040000Z" && echo yes || echo no)"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/e/$A/calendar.ics" -H "Cookie: $BOB")
 check "未確定イベントの .ics は 404" "404" "$CODE"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/e/$C/calendar.ics")
