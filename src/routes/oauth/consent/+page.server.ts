@@ -1,0 +1,21 @@
+import { redirectToLogin } from '$lib/server/redirect';
+import { loadConsentRequest } from '$lib/server/services/connections';
+import type { PageServerLoad } from './$types';
+
+// MCP クライアントへの許可の確認。認可エンドポイントが署名つきのクエリ(client_id・redirect_uri・scope など)で送ってくる。
+// 許可 / 拒否の送信は画面から Better Auth の /oauth2/consent へ(署名の検証もそちらで行う)。
+export const load: PageServerLoad = async ({ locals, url }) => {
+	if (!locals.user) redirectToLogin(url.pathname + url.search);
+
+	const q = url.searchParams;
+	const request = await loadConsentRequest(
+		locals.db,
+		q.get('client_id') ?? '',
+		q.get('redirect_uri') ?? ''
+	);
+	if (!request) return { request: null, scopes: [] };
+
+	// 権限の説明は events:read の 1 行だけ(offline_access は接続を続けるためのもので、触れる範囲は増えない)
+	const scopes = (q.get('scope') ?? '').split(' ').filter((s) => s === 'events:read');
+	return { request, scopes };
+};

@@ -263,3 +263,111 @@ check "消えたクライアントの紐付け(oauth_client_resource)も消え�
 check "25 時間前の登録記録は消える" "0" "$(d1_json "SELECT COUNT(*) c FROM oauth_register_log WHERE id='old_log'" 'r[0].c')"
 check "残ったクライアントのトークンは引き続き使える" "200" "$(mcp_status "$(jget "$LIVE_TOK" 'j.access_token')")"
 clear_register_log
+
+# --- 同意画面・ログイン復帰・連携中のアプリ(#61) ---
+decide() { # decide <同意画面へのリダイレクト先> <true|false> -> 同意 API の応答 JSON
+  local q="${1#*\?}"
+  curl -s -X POST "$BASE/api/auth/oauth2/consent" -H "Cookie: $ALICE" -H "$ORIGIN" -H 'Content-Type: application/json' \
+    --data-binary "$(node -e 'console.log(JSON.stringify({accept:process.argv[2]==="true",oauth_query:process.argv[1]}))' "$q" "$2")"
+}
+reg_named() { # reg_named <client_name> <redirect_uri> -> client_id
+  jget "$(register "$(node -e 'console.log(JSON.stringify({client_name:process.argv[1],redirect_uris:[process.argv[2]],token_endpoint_auth_method:"none"}))' "$1" "$2")" | tail -n +2)" 'j.client_id'
+}
+consent_page() { # consent_page <client_id> <redirect_uri> -> "<同意画面の URL>"(ログイン済みの認可要求のリダイレクト先)
+  local v c
+  read -r v c <<< "$(pkce)"
+  AUTH_REDIRECT="$2" authorize "$1" "$c" -H "Cookie: $ALICE" | cut -d' ' -f2
+}
+has() { # has <文字列> <本文> -> yes / no
+  case "$2" in *"$1"*) echo yes ;; *) echo no ;; esac
+}
+
+echo "== O11. 同意画面(/oauth/consent)"
+clear_register_log
+CLAUDE_CB="https://claude.ai/api/mcp/auth_callback"
+C_HTTPS=$(reg_named "E2E Claude" "$CLAUDE_CB")
+LOC=$(consent_page "$C_HTTPS" "$CLAUDE_CB")
+check "(https の戻り先で同意画面へ送られる)" "$BASE/oauth/consent" "${LOC%%\?*}"
+CODE=$(curl -s -o /tmp/makuai-e2e-consent.html -w '%{http_code}' "$LOC" -H "Cookie: $ALICE")
+HTML=$(cat /tmp/makuai-e2e-consent.html)
+check "ログイン済みの同意画面は 200" "200" "$CODE"
+check "戻り先のホスト名が見出しに出る" "yes" "$(echo "$HTML" | grep -q 'class="host[^"]*">claude.ai<' && echo yes || echo no)"
+check "\"<名前>\" と名乗るアプリ が出る" "yes" "$(echo "$HTML" | grep -q '>"E2E Claude"</span>' && has 'と名乗るアプリ' "$HTML")"
+check "「makuai が確認したものではありません」が出る" "yes" "$(has 'makuai が確認したものではありません' "$HTML")"
+check "戻り先のホスト名が名前より先に出る" "yes" "$(node -e 'const h=process.argv[1];const a=h.indexOf(">claude.ai<"),b=h.indexOf(">\"E2E Claude\"<");console.log(a>=0&&b>=0&&a<b?"yes":"no")' "$HTML")"
+check "許可するボタンが出る" "yes" "$(has '許可する</button>' "$(echo "$HTML" | tr -d '\n\t')")"
+check "https の戻り先では端末内の注意を出さない" "no" "$(echo "$HTML" | grep -q 'この端末で<wbr[^>]*>動いているアプリ' && echo yes || echo no)"
+
+C_XSS=$(reg_named '<script>alert(1)</script>' "$CLAUDE_CB")
+HTML=$(curl -s "$(consent_page "$C_XSS" "$CLAUDE_CB")" -H "Cookie: $ALICE")
+check "名前の <script> はタグとして出ない" "no" "$(has '<script>alert(1)' "$HTML")"
+check "名前の <script> はエスケープされて出る" "yes" "$(has '&lt;script>alert(1)&lt;/script>' "$HTML")"
+
+C_LOOP=$(new_client)
+HTML=$(curl -s "$(consent_page "$C_LOOP" "$REDIRECT")" -H "Cookie: $ALICE")
+check "ループバックの戻り先は「この端末で動いているアプリ」" "yes" "$(echo "$HTML" | grep -q 'この端末で<wbr[^>]*>動いているアプリ' && echo yes || echo no)"
+check "ループバックの注意書きが出る" "yes" "$(has '同じ端末の別のプログラムが受け取る可能性があります' "$HTML")"
+check "ループバックは登録と違うポートでも許可ボタンが出る" "yes" "$(has '許可する</button>' "$(echo "$HTML" | tr -d '\n\t')")"
+
+C_NONAME=$(jget "$(register '{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"none"}' | tail -n +2)" 'j.client_id')
+HTML=$(curl -s "$(consent_page "$C_NONAME" "$CLAUDE_CB")" -H "Cookie: $ALICE")
+check "名前なしは「名前のないアプリ」" "yes" "$(has '名前のないアプリ' "$HTML")"
+
+LOC=$(consent_page "$C_HTTPS" "$CLAUDE_CB")
+EVIL=$(node -e 'const u=new URL(process.argv[1]);u.searchParams.set("redirect_uri","https://evil.example/cb");console.log(u.toString())' "$LOC")
+HTML=$(curl -s "$EVIL" -H "Cookie: $ALICE")
+check "redirect_uri を登録外に書き換えると許可ボタンを出さない" "no" "$(has '許可する</button>' "$(echo "$HTML" | tr -d '\n\t')")"
+check "登録外の戻り先のホスト名は出さない" "no" "$(has 'evil.example' "$HTML")"
+EVIL=$(node -e 'const u=new URL(process.argv[1]);u.searchParams.set("client_id","no-such-client");console.log(u.toString())' "$LOC")
+check "存在しない client_id でも許可ボタンを出さない" "no" "$(has '許可する</button>' "$(curl -s "$EVIL" -H "Cookie: $ALICE" | tr -d '\n\t')")"
+check "未ログインの同意画面は /login へ" "302 $BASE/login" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$LOC" | sed 's/?.*//')"
+
+echo "== O12. ログインして認可の続きへ戻る"
+read -r VER CH <<< "$(pkce)"
+R=$(authorize "$C_LOOP" "$CH")
+LOGIN=$(echo "$R" | cut -d' ' -f2)
+check "(未ログインの認可要求は /login へ)" "$BASE/login" "${LOGIN%%\?*}"
+check "未ログインの /login は 200" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$LOGIN")"
+R=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$LOGIN" -H "Cookie: $ALICE")
+check "ログイン後の /login は認可の続きへ" "303 $BASE/api/auth/oauth2/authorize" "$(echo "$R" | sed 's/?.*//')"
+R=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$(echo "$R" | cut -d' ' -f2)" -H "Cookie: $ALICE")
+check "認可の続きは同意画面へ" "302 $BASE/oauth/consent" "$(echo "$R" | sed 's/?.*//')"
+check "戻った同意画面に許可ボタンが出る" "yes" "$(has '許可する</button>' "$(curl -s "$(echo "$R" | cut -d' ' -f2)" -H "Cookie: $ALICE" | tr -d '\n\t')")"
+OQ=$(node -e 'const u=new URL(process.argv[1]);console.log(u.search.slice(1))' "$LOGIN")
+GOOGLE=$(curl -s -X POST "$BASE/api/auth/sign-in/social" -H "$ORIGIN" -H 'Content-Type: application/json' \
+  --data-binary "$(node -e 'console.log(JSON.stringify({provider:"google",callbackURL:"/",oauth_query:process.argv[1]}))' "$OQ")")
+check "Google ログインの開始は署名つきの oauth_query を受け付ける" "accounts.google.com" "$(jget "$GOOGLE" 'j.url ? new URL(j.url).hostname : j.error ?? JSON.stringify(j)')"
+
+echo "== O13. 許可しない"
+LOC=$(consent_page "$C_LOOP" "$REDIRECT")
+DENY=$(jget "$(decide "$LOC" false)" 'j.url')
+check "許可しないと戻り先に error=access_denied" "http://127.0.0.1:3118/callback:access_denied" "$(echo "$DENY" | sed 's/?.*//'):$(node -e 'console.log(new URL(process.argv[1]).searchParams.get("error"))' "$DENY")"
+check "許可しないとコードは出ない" "no" "$(echo "$DENY" | grep -q '[?&]code=' && echo yes || echo no)"
+
+echo "== O14. 連携中のアプリ(設定画面)"
+C_TWIN1=$(reg_named "E2E Twin" "$REDIRECT"); C_TWIN2=$(reg_named "E2E Twin" "$REDIRECT")
+connect "$C_TWIN1" > /dev/null; connect "$C_TWIN2" > /dev/null
+HTML=$(curl -s "$BASE/settings" -H "Cookie: $ALICE")
+check "同じ名前で 2 回許可すると一覧に 2 行" "2" "$(echo "$HTML" | grep -o '>"E2E Twin"<' | wc -l | tr -d ' ')"
+check "許可した日が出る" "yes" "$(echo "$HTML" | grep -q '許可した日 [0-9]\{4\}/[0-9]\{1,2\}/[0-9]\{1,2\}' && echo yes || echo no)"
+check "最後に使った日が出る(リフレッシュトークンの発行)" "yes" "$(echo "$HTML" | grep -q '最後に使った日 [0-9]\{4\}/' && echo yes || echo no)"
+check "サインアウトでは切れない旨が出る" "yes" "$(has 'ログアウトしても連携は切れません' "$HTML")"
+
+C_REV=$(new_client); TOKR=$(connect "$C_REV")
+ATR=$(jget "$TOKR" 'j.access_token'); RTR=$(jget "$TOKR" 'j.refresh_token')
+check "(解除前はトークンで /mcp が通る)" "200" "$(mcp_status "$ATR")"
+CONSENT_ID=$(d1_json "SELECT id FROM oauth_consent WHERE client_id='$C_REV' AND user_id='u_alice'" 'r[0].id')
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/settings?/revokeConnection" \
+  -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "consent_id=$CONSENT_ID")
+check "他人の連携は解除できない(404)" "404" "$CODE"
+check "(他人の解除のあとも同意は残る)" "1" "$(d1_json "SELECT COUNT(*) c FROM oauth_consent WHERE id='$CONSENT_ID'" 'r[0].c')"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/settings?/revokeConnection" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "consent_id=$CONSENT_ID")
+check "本人の「連携を解除」は 200" "200" "$CODE"
+check "解除後は期限内のアクセストークンでも /mcp が 401" "401" "$(mcp_status "$ATR")"
+check "解除後のリフレッシュは invalid_grant" "invalid_grant" "$(jget "$(refresh "$C_REV" "$RTR")" 'j.error')"
+check "解除後、同意・リフレッシュトークンの行が無い" "0:0" "$(d1_json "SELECT (SELECT COUNT(*) FROM oauth_consent WHERE client_id='$C_REV') || ':' || (SELECT COUNT(*) FROM oauth_refresh_token WHERE client_id='$C_REV') n" 'r[0].n')"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/settings?/revokeConnection" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "consent_id=$CONSENT_ID")
+check "解除済みの連携をもう一度解除すると 404" "404" "$CODE"
+clear_register_log

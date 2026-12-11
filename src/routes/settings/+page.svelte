@@ -5,6 +5,7 @@
 	import { tick } from 'svelte';
 	import { authClient } from '$lib/auth-client';
 	import SectionTitle from '$lib/components/SectionTitle.svelte';
+	import { withConfirm } from '$lib/confirm';
 	import { toast } from '$lib/toast.svelte';
 
 	let { data, form } = $props();
@@ -78,6 +79,16 @@
 				editError = String(result.data?.message ?? '保存できませんでした');
 			}
 		};
+
+	// 連携中のアプリの日時。サーバーとブラウザで同じ表示にするため日本時間に固定する
+	const dateTime = new Intl.DateTimeFormat('ja-JP', {
+		timeZone: 'Asia/Tokyo',
+		year: 'numeric',
+		month: 'numeric',
+		day: 'numeric',
+		hour: '2-digit',
+		minute: '2-digit'
+	});
 
 	async function signOut() {
 		await authClient.signOut();
@@ -231,6 +242,52 @@
 	</div>
 </form>
 
+<SectionTitle>連携中のアプリ</SectionTitle>
+{#if data.connections.length > 0}
+	<ul class="connection-list">
+		{#each data.connections as c (c.consentId)}
+			<li class="card connection-card">
+				<div class="connection-main">
+					<div class="connection-host">
+						{#if !c.redirect}
+							戻り先不明
+						{:else if c.redirect.loopback}
+							この端末で<wbr />動いているアプリ<span class="muted host-sub">({c.redirect.host})</span>
+						{:else}
+							{c.redirect.host}
+						{/if}
+					</div>
+					<div class="connection-name muted">
+						{#if c.clientName}
+							<span class="name" title={c.clientName}>"{c.clientName}"</span>
+							<span class="nowrap">と名乗るアプリ</span>
+						{:else}
+							名前のないアプリ
+						{/if}
+					</div>
+					<div class="connection-dates muted small">
+						<span class="nowrap">許可した日 {dateTime.format(c.grantedAt)}</span>
+						<span class="nowrap">
+							最後に使った日 {c.lastUsedAt ? dateTime.format(c.lastUsedAt) : '未使用'}
+						</span>
+					</div>
+				</div>
+				<form
+					method="POST"
+					action="?/revokeConnection"
+					use:enhance={withConfirm('このアプリとの連携を解除しますか?アプリからは makuai が読めなくなります。')}
+				>
+					<input type="hidden" name="consent_id" value={c.consentId} />
+					<button class="btn btn-danger btn-sm">連携を解除</button>
+				</form>
+			</li>
+		{/each}
+	</ul>
+{:else}
+	<p class="muted">まだありません。Claude などの AI アシスタントから makuai につなぐと、ここに出ます。</p>
+{/if}
+<p class="muted small">ログアウトしても連携は切れません。やめるときは「連携を解除」を押してください。</p>
+
 <SectionTitle>アカウント</SectionTitle>
 <div class="card account-card">
 	<div class="account-row">
@@ -269,6 +326,67 @@
 
 	.account-name {
 		font-weight: 700;
+	}
+
+	.connection-list {
+		list-style: none;
+		margin: 0.8rem 0 0;
+		padding: 0;
+		display: grid;
+		gap: 0.6rem;
+	}
+
+	.connection-card {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.8rem;
+		padding: 0.8rem 1.1rem;
+		flex-wrap: wrap;
+	}
+
+	.connection-main {
+		display: grid;
+		gap: 0.15rem;
+		flex: 1 1 14em;
+		min-width: 0;
+	}
+
+	/* 戻り先を主に、名前(自己申告)は補助に */
+	.connection-host {
+		font-weight: 700;
+		font-size: 1.05em;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+	}
+
+	.host-sub {
+		font-weight: 400;
+		font-size: 0.85em;
+		margin-left: 0.3em;
+	}
+
+	.connection-name {
+		display: flex;
+		align-items: baseline;
+		gap: 0.3em;
+		min-width: 0;
+		white-space: nowrap;
+		font-size: 0.9em;
+	}
+
+
+	.name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.connection-dates {
+		display: flex;
+		flex-wrap: wrap;
+		column-gap: 1em;
 	}
 
 	.rule-list {

@@ -2,8 +2,10 @@ import { fail } from '@sveltejs/kit';
 import { and, asc, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { hasCalendarConnection, CALENDAR_SCOPE } from '$lib/server/calendar';
+import { actionFailure } from '$lib/server/action-failure';
 import { ngRules } from '$lib/server/db/schema';
 import { redirectToLogin } from '$lib/server/redirect';
+import { listConnections, revokeConnection } from '$lib/server/services/connections';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
@@ -17,6 +19,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		rules: rules.map((r) => ({ id: r.id, days: r.days, startTime: r.startTime, endTime: r.endTime })),
 		calendarConnected: await hasCalendarConnection(locals.db, locals.user!.id),
 		calendarScope: CALENDAR_SCOPE,
+		connections: await listConnections(locals.db, { userId: locals.user!.id }),
 		account: {
 			name: locals.user!.name,
 			email: locals.user!.email,
@@ -80,6 +83,18 @@ export const actions: Actions = {
 		await locals.db
 			.delete(ngRules)
 			.where(and(eq(ngRules.id, id), eq(ngRules.userId, locals.user!.id)));
+		return { success: true };
+	},
+
+	revokeConnection: async ({ locals, request, url }) => {
+		if (!locals.user) redirectToLogin(url.pathname);
+		const form = await request.formData();
+		const result = await revokeConnection(
+			locals.db,
+			{ userId: locals.user!.id },
+			String(form.get('consent_id') ?? '')
+		);
+		if (!result.ok) return actionFailure(result.error);
 		return { success: true };
 	}
 };

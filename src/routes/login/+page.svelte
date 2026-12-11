@@ -23,6 +23,9 @@
 	<div class="card login-card">
 		<h1>はじめる前に<wbr />ログイン</h1>
 		<p class="muted">回答や調整の作成には Google アカウントを使います。</p>
+		{#if data.oauth}
+			<p class="muted">ログインすると、アプリとの連携を許可するかの確認に進みます。</p>
+		{/if}
 		{#if errorMessage}
 			<p class="error-note">{errorMessage}</p>
 		{/if}
