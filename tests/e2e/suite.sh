@@ -232,6 +232,16 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$EID?/leave" \
   -H "Cookie: $CAROL" -H "$ORIGIN" -H "$ACCEPT" --data "")
 check "未参加での退出は 409" "409" "$CODE"
 
+echo "== 19b. 未参加で ○△× なしの参加表明は 400(#41)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$EID?/answer" \
+  -H "Cookie: $CAROL" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "display_name=キャロル")
+check "表示名だけの参加表明は 400" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$EID?/answer" \
+  -H "Cookie: $CAROL" -H "$ORIGIN" -H "$ACCEPT" --data-urlencode "slot_$S1=clear")
+check "clear だけの参加表明は 400" "400" "$CODE"
+CNT=$(d1_json "SELECT COUNT(*) c FROM participants WHERE event_id='$EID' AND user_id='u_carol'" "r[0].c")
+check "participant 行が増えない" "0" "$CNT"
+
 echo "== 20. イベント削除"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/e/$EID/manage?/deleteEvent" \
   -H "Cookie: $BOB" -H "$ORIGIN" -H "$ACCEPT" --data "")

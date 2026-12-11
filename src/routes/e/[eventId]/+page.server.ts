@@ -154,16 +154,18 @@ export const actions: Actions = {
 			}
 			marksToSave.push({ slotId: slot.id, mark });
 		}
-		if (marksToSave.length === 0 && marksToClear.length === 0 && displayName === undefined) {
-			return fail(400, { message: 'どれか1つは回答してください' });
-		}
-
 		const findMe = () =>
 			db.query.participants.findFirst({
 				where: and(eq(participants.eventId, event.id), eq(participants.userId, locals.user!.id))
 			});
 
 		let me = await findMe();
+		if (marksToSave.length === 0 && marksToClear.length === 0 && displayName === undefined) {
+			return fail(400, { message: 'どれか1つは回答してください' });
+		}
+		if (!me && marksToSave.length === 0) {
+			return fail(400, { message: '○△× を 1 つ以上選んでから参加表明してください' });
+		}
 		if (!me) {
 			await db
 				.insert(participants)
