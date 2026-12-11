@@ -225,7 +225,13 @@
 		method="POST"
 		action="?/answer"
 		oninput={() => (dirty = true)}
-		use:enhance={() => {
+		use:enhance={({ formData, cancel }) => {
+			const hasMark = [...formData].some(([k, v]) => k.startsWith('slot_') && v !== 'clear');
+			if (!data.hasAnswered && !hasMark) {
+				toast('○△× を 1 つ以上選んでください', { kind: 'error' });
+				cancel();
+				return;
+			}
 			submitting = true;
 			return async ({ result, update }) => {
 				submitting = false;
