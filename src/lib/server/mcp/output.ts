@@ -12,9 +12,10 @@ export const TIMEZONE = 'Asia/Tokyo';
 /** 自由文の長さ(文字) */
 export const TEXT_LIMITS = { title: 100, venue: 100, memo: 500, label: 30, name: 30 } as const;
 
-// 改行・行/段落区切りは空白に、それ以外の制御文字・書式文字(ゼロ幅・双方向制御を含む)は除く
+// 改行・行/段落区切りは空白に、それ以外の制御文字・書式文字(ゼロ幅・双方向制御を含む)は除く。
+// ZWJ(U+200D)だけは残す(合成絵文字が壊れないように)
 const LINE_BREAKS = /[\r\n\u0085\u2028\u2029]+/g;
-const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const INVISIBLE_CHARS = /(?!\u200d)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 export function cleanText(value: string, max: number): string {
 	const chars = [...value.replace(LINE_BREAKS, ' ').replace(INVISIBLE_CHARS, '').replace(/ {2,}/g, ' ').trim()];

@@ -11,6 +11,11 @@ describe('cleanText', () => {
 		expect(cleanText('\u202eab\u200bc\u0007\u2066d\ufeff', 100)).toBe('abcd');
 	});
 
+	it('ZWJ は残す(合成絵文字を壊さない)', () => {
+		const family = '👨\u200d👩\u200d👧';
+		expect(cleanText(family, 100)).toBe(family);
+	});
+
 	it('長さで切って末尾に … を付ける(コードポイントで数える)', () => {
 		expect(cleanText('あいうえお', 5)).toBe('あいうえお');
 		expect(cleanText('あいうえおか', 5)).toBe('あいうえ…');

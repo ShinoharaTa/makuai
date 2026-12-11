@@ -71,6 +71,14 @@ export const POST: RequestHandler = async ({ request, url, locals, platform }) =
 					void server.close().catch(() => {});
 				}
 			}
+			// subscriptions/listen(通知を待つ SSE)は受けない。SDK は通知が無くても SSE を開いたままにするため
+			const message = (await req
+				.clone()
+				.json()
+				.catch(() => null)) as { id?: unknown; method?: unknown } | null;
+			if (message?.method === 'subscriptions/listen') {
+				return jsonRpcError(message.id, -32601, 'Method not found');
+			}
 			// 2026-07-28 版の形(リクエストごとの _meta つき)。手前で毎回作るので、作るたびに出る
 			// SDK の診断(responseMode: 'json' の注意)は捨てる。エラーは onerror で出る
 			return createMcpHandler(factory, {

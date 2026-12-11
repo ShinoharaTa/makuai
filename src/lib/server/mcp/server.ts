@@ -31,10 +31,30 @@ function toolError(message: string) {
 	return { isError: true, content: [{ type: 'text' as const, text: message }] };
 }
 
+export const TOOL_FAILED_MESSAGE = '読み込みに失敗しました。少し時間をおいて、もう一度お試しください';
+
+// ツールの本体で投げられた例外(D1 の失敗など)を固定の文言にする。
+// SDK に任せると例外の文言(SQL とパラメータ = 内部の user id を含みうる)が結果に入るため
+export function guardTool<A, R>(
+	name: string,
+	fn: (args: A) => Promise<R>
+): (args: A) => Promise<R | ReturnType<typeof toolError>> {
+	return async (args) => {
+		try {
+			return await fn(args);
+		} catch (e) {
+			console.error('[mcp] tool', name, e instanceof Error ? e.name : typeof e);
+			return toolError(TOOL_FAILED_MESSAGE);
+		}
+	};
+}
+
 export function createMcpServer(db: Database, actor: Actor): McpServer {
 	const server = new McpServer(
 		{ name: 'makuai', version: '0.1.0' },
 		{
+			// 一覧が変わった通知は出さない(ステートレスで、subscriptions/listen も受けない)
+			capabilities: { tools: { listChanged: false } },
 			instructions:
 				'makuai(幕間)の日程調整を読むためのサーバです。日付と時刻は Asia/Tokyo(JST)です。' +
 				USER_TEXT_NOTICE
@@ -56,10 +76,10 @@ export function createMcpServer(db: Database, actor: Actor): McpServer {
 			}),
 			annotations: READ_ONLY
 		},
-		async ({ include_past }) => {
+		guardTool('list_my_events', async ({ include_past }: { include_past?: boolean }) => {
 			const events = await listMyEvents(db, actor, { includePast: include_past ?? false });
 			return toolResult(listOutput(events));
-		}
+		})
 	);
 
 	server.registerTool(
@@ -77,11 +97,11 @@ export function createMcpServer(db: Database, actor: Actor): McpServer {
 			}),
 			annotations: READ_ONLY
 		},
-		async ({ event_id }) => {
+		guardTool('get_event', async ({ event_id }: { event_id: string }) => {
 			const r = await loadVisibleEvent(db, actor, event_id);
 			if (!r.ok) return toolError(r.error.message);
 			return toolResult(eventOutput(r.value.event, r.value.role, r.value.detail, actor.userId));
-		}
+		})
 	);
 
 	return server;

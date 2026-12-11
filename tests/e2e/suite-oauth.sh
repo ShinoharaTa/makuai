@@ -272,6 +272,12 @@ MCALL=$(curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Content-T
   -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: list_my_events' \
   --data-binary "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"list_my_events\",\"arguments\":{},$MODERN_META}}")
 check "2026-07-28 版の形で list_my_events を呼べる" "Asia/Tokyo" "$(jget "$MCALL" 'j.result.structuredContent.timezone')"
+check "tools.listChanged は false(一覧の変化を通知しない)" "false" "$(jget "$(cat /tmp/makuai-e2e-mcp.json)" 'j.result.capabilities.tools.listChanged')"
+LHDR=$(curl -s -D - -o /tmp/makuai-e2e-listen.json --max-time 5 -X POST "$BASE/mcp" -H "Authorization: Bearer $AT" -H 'Content-Type: application/json' -H "$MCP_ACCEPT" \
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: subscriptions/listen' \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"subscriptions/listen\",\"params\":{\"notifications\":{\"toolsListChanged\":true},$MODERN_META}}"; echo "curl=$?")
+check "subscriptions/listen は SSE を開かずにすぐ終わる(JSON の -32601)" "0:yes:-32601" \
+  "$(echo "$LHDR" | grep -o 'curl=[0-9]*' | cut -d= -f2):$(echo "$LHDR" | grep -i '^content-type:' | grep -q 'application/json' && echo yes || echo no):$(jget "$(cat /tmp/makuai-e2e-listen.json)" 'j.error.code')"
 check "不正な JSON は -32700" "-32700" "$(jget "$(mcp_call "$AT" '{"jsonrpc":')" 'j.error.code')"
 
 # fixture: アリスの調整(ボブ・キャロルが回答)/ アリスの過去に確定した調整 / ボブだけの調整(アリスは無関係)
@@ -328,6 +334,23 @@ curl -s -o /dev/null -X POST "$BASE/e/$BEV2?/answer" -H "Cookie: $ALICE" -H "$OR
 EV2=$(tool_call "$AT" get_event "{\"event_id\":\"$BEV2\"}")
 check "回答した他人の調整は読める(役割 participant・自分の回答つき)" "participant:maybe" "$(jget "$EV2" 'j.result.structuredContent.my_role+":"+Object.values(j.result.structuredContent.my_answers).join()')"
 check "回答した他人の調整は一覧にも出る" "participant" "$(jget "$(tool_call "$AT" list_my_events '{}')" "j.result.structuredContent.events.find(e=>e.event_id===\"$BEV2\").my_role")"
+# グループ宛: アリスがメンバーのグループ(主催はボブ)と、アリスが入っていないグループ(キャロルだけ)
+GSUF=$(node -e 'console.log(Date.now())')
+npx wrangler d1 execute makuai --local --command "
+INSERT INTO groups (id, name, owner_id, created_at, updated_at) VALUES ('g_mcp_in_$GSUF', 'E2E MCP 仲間', 'u_bob', $GSUF, $GSUF), ('g_mcp_out_$GSUF', 'E2E MCP よそ', 'u_carol', $GSUF, $GSUF);
+INSERT INTO group_members (id, group_id, user_id, role, created_at) VALUES
+ ('gm1_$GSUF', 'g_mcp_in_$GSUF', 'u_bob', 'admin', $GSUF), ('gm2_$GSUF', 'g_mcp_in_$GSUF', 'u_alice', 'member', $GSUF),
+ ('gm3_$GSUF', 'g_mcp_out_$GSUF', 'u_carol', 'admin', $GSUF);
+INSERT INTO events (id, owner_id, group_id, title, status, created_at, updated_at) VALUES
+ ('ev_mcp_gin_$GSUF', 'u_bob', 'g_mcp_in_$GSUF', 'E2E MCP グループ宛', 'open', $GSUF, $GSUF),
+ ('ev_mcp_gout_$GSUF', 'u_carol', 'g_mcp_out_$GSUF', 'E2E MCP よそのグループ宛', 'open', $GSUF, $GSUF);" > /dev/null
+GLIST=$(tool_call "$AT" list_my_events '{}')
+check "メンバーのグループ宛の調整は一覧に my_role: group で出る" "group" "$(jget "$GLIST" "(j.result.structuredContent.events.find(e=>e.event_id===\"ev_mcp_gin_$GSUF\")||{}).my_role")"
+check "入っていないグループ宛の調整は一覧に出ない" "false" "$(jget "$GLIST" "j.result.structuredContent.events.some(e=>e.event_id===\"ev_mcp_gout_$GSUF\")")"
+check "メンバーのグループ宛の調整は get_event で読める" "group:E2E MCP グループ宛" "$(jget "$(tool_call "$AT" get_event "{\"event_id\":\"ev_mcp_gin_$GSUF\"}")" 'j.result.structuredContent.my_role+":"+j.result.structuredContent.title')"
+check "入っていないグループ宛の調整は存在しない ID と同じエラー" "$(jget "$EVX" 'JSON.stringify(j.result)')" "$(jget "$(tool_call "$AT" get_event "{\"event_id\":\"ev_mcp_gout_$GSUF\"}")" 'JSON.stringify(j.result)')"
+# run.sh は groups を消さないので、ここで消す
+npx wrangler d1 execute makuai --local --command "DELETE FROM events WHERE id IN ('ev_mcp_gin_$GSUF','ev_mcp_gout_$GSUF'); DELETE FROM groups WHERE id IN ('g_mcp_in_$GSUF','g_mcp_out_$GSUF');" > /dev/null
 NOSCOPE=$(node tests/e2e/sign-jwt.mjs "$SECRET" "$KID" "$PK" "$(jget "$CLAIMS" 'JSON.stringify({...j,scope:"offline_access"})')")
 check "events:read の無いトークンは 403" "403" "$(mcp_status "$NOSCOPE")"
 
