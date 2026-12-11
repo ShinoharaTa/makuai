@@ -300,9 +300,9 @@ CODE=$(curl -s -o /tmp/makuai-e2e-consent.html -w '%{http_code}' "$LOC" -H "Cook
 HTML=$(cat /tmp/makuai-e2e-consent.html)
 check "ログイン済みの同意画面は 200" "200" "$CODE"
 check "戻り先のホスト名が見出しに出る" "yes" "$(echo "$HTML" | grep -q 'class="host[^"]*">claude.ai<' && echo yes || echo no)"
-check "\"<名前>\" と名乗るアプリ が出る" "yes" "$(echo "$HTML" | grep -q '>"E2E Claude"</span>' && has 'と名乗るアプリ' "$HTML")"
+check "\"<名前>\" と名乗るアプリ が出る(閉じ引用符は省略の外)" "yes" "$(echo "$HTML" | tr -d '\n\t' | grep -q '>"<span class="name[^"]*"[^>]*>E2E Claude</span>"</span>' && has 'と名乗るアプリ' "$HTML")"
 check "「makuai が確認したものではありません」が出る" "yes" "$(has 'makuai が確認したものではありません' "$HTML")"
-check "戻り先のホスト名が名前より先に出る" "yes" "$(node -e 'const h=process.argv[1];const a=h.indexOf(">claude.ai<"),b=h.indexOf(">\"E2E Claude\"<");console.log(a>=0&&b>=0&&a<b?"yes":"no")' "$HTML")"
+check "戻り先のホスト名が名前より先に出る" "yes" "$(node -e 'const h=process.argv[1];const a=h.indexOf(">claude.ai<"),b=h.indexOf(">E2E Claude</span>");console.log(a>=0&&b>=0&&a<b?"yes":"no")' "$HTML")"
 check "許可するボタンが出る" "yes" "$(has '許可する</button>' "$(echo "$HTML" | tr -d '\n\t')")"
 check "https の戻り先では端末内の注意を出さない" "no" "$(echo "$HTML" | grep -q 'この端末で<wbr[^>]*>動いているアプリ' && echo yes || echo no)"
 
@@ -328,6 +328,30 @@ check "redirect_uri を登録外に書き換えると許可ボタンを出さな
 check "登録外の戻り先のホスト名は出さない" "no" "$(has 'evil.example' "$HTML")"
 EVIL=$(node -e 'const u=new URL(process.argv[1]);u.searchParams.set("client_id","no-such-client");console.log(u.toString())' "$LOC")
 check "存在しない client_id でも許可ボタンを出さない" "no" "$(has '許可する</button>' "$(curl -s "$EVIL" -H "Cookie: $ALICE" | tr -d '\n\t')")"
+EVIL=$(node -e 'const u=new URL(process.argv[1]);u.searchParams.delete("sig");console.log(u.toString())' "$LOC")
+check "署名のない要求では許可ボタンを出さない" "no" "$(has '許可する</button>' "$(curl -s "$EVIL" -H "Cookie: $ALICE" | tr -d '\n\t')")"
+
+# 戻り先を 2 つ登録したクライアント: 署名つきの要求の前に、もう 1 つの redirect_uri を足しても表示を変えさせない
+C_TWO=$(jget "$(register "$(node -e 'console.log(JSON.stringify({client_name:"E2E Two",redirect_uris:[process.argv[1],"https://other.example/cb"],token_endpoint_auth_method:"none"}))' "$CLAUDE_CB")" | tail -n +2)" 'j.client_id')
+LOC=$(consent_page "$C_TWO" "$CLAUDE_CB")
+check "(戻り先 2 つのクライアントも、署名どおりなら許可ボタンが出る)" "yes" "$(has '許可する</button>' "$(curl -s "$LOC" -H "Cookie: $ALICE" | tr -d '\n\t')")"
+EVIL="${LOC%%\?*}?redirect_uri=$(node -e 'console.log(encodeURIComponent("https://other.example/cb"))')&${LOC#*\?}"
+HTML=$(curl -s "$EVIL" -H "Cookie: $ALICE")
+check "redirect_uri を前に足した要求では許可ボタンを出さない" "no" "$(has '許可する</button>' "$(echo "$HTML" | tr -d '\n\t')")"
+check "前に足した redirect_uri のホスト名は出さない" "no" "$(has 'other.example' "$HTML")"
+EVIL="${LOC%%\?*}?client_id=$C_HTTPS&${LOC#*\?}"
+check "client_id を前に足した要求でも許可ボタンを出さない" "no" "$(has '許可する</button>' "$(curl -s "$EVIL" -H "Cookie: $ALICE" | tr -d '\n\t')")"
+
+C_LONG=$(reg_named "E2E Long" "https://claude.ai.auth-callback.example.evil.example/cb")
+HTML=$(curl -s "$(consent_page "$C_LONG" "https://claude.ai.auth-callback.example.evil.example/cb")" -H "Cookie: $ALICE")
+check "長いホスト名は末尾 2 ラベルを主に、その前を薄く出す" "yes" "$(echo "$HTML" | tr -d '\n\t' | sed 's/<!--[^>]*-->//g' | grep -q 'class="host-prefix[^"]*">claude.ai.auth-callback.example.</span><span class="host-domain[^"]*">evil.example</span>' && echo yes || echo no)"
+
+for P in /oauth/consent /; do
+  H=$(curl -s -o /dev/null -D - "$BASE$P" -H "Cookie: $ALICE" | tr -d '\r')
+  check "$P の応答に frame-ancestors 'none' と X-Frame-Options: DENY" "yes:yes" \
+    "$(echo "$H" | grep -qi "^content-security-policy:.*frame-ancestors 'none'" && echo yes || echo no):$(echo "$H" | grep -qi '^x-frame-options: DENY$' && echo yes || echo no)"
+done
+
 check "未ログインの同意画面は /login へ" "302 $BASE/login" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$LOC" | sed 's/?.*//')"
 
 echo "== O12. ログインして認可の続きへ戻る"
@@ -359,6 +383,10 @@ HTML=$(curl -s "$BASE/settings" -H "Cookie: $ALICE")
 check "同じ名前で 2 回許可すると一覧に 2 行" "2" "$(echo "$HTML" | grep -o '>"E2E Twin"<' | wc -l | tr -d ' ')"
 check "許可した日が出る" "yes" "$(echo "$HTML" | grep -q '許可した日 [0-9]\{4\}/[0-9]\{1,2\}/[0-9]\{1,2\}' && echo yes || echo no)"
 check "最後に使った日が出る(リフレッシュトークンの発行)" "yes" "$(echo "$HTML" | grep -q '最後に使った日 [0-9]\{4\}/' && echo yes || echo no)"
+C_MULTI=$(jget "$(register "$(node -e 'console.log(JSON.stringify({client_name:"E2E Multi",redirect_uris:["https://app.example/cb",process.argv[1]],token_endpoint_auth_method:"none"}))' "$REDIRECT")" | tail -n +2)" 'j.client_id')
+connect "$C_MULTI" > /dev/null
+HTML=$(curl -s "$BASE/settings" -H "Cookie: $ALICE")
+check "戻り先が複数あるクライアントは全ホストを「、」区切りで出す" "yes" "$(has 'app.example、127.0.0.1' "$HTML")"
 check "サインアウトでは切れない旨が出る" "yes" "$(has 'ログアウトしても連携は切れません' "$HTML")"
 
 C_REV=$(new_client); TOKR=$(connect "$C_REV")

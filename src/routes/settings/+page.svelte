@@ -249,12 +249,17 @@
 			<li class="card connection-card">
 				<div class="connection-main">
 					<div class="connection-host">
-						{#if !c.redirect}
+						{#if c.redirects.hosts.length === 0}
 							戻り先不明
-						{:else if c.redirect.loopback}
-							この端末で<wbr />動いているアプリ<span class="muted host-sub">({c.redirect.host})</span>
+						{:else if c.redirects.hosts.every((h) => h.loopback)}
+							この端末で<wbr />動いているアプリ<span class="muted host-sub"
+								>({c.redirects.hosts.map((h) => h.host).join('、')})</span
+							>
 						{:else}
-							{c.redirect.host}
+							{c.redirects.hosts.map((h) => h.host).join('、')}
+						{/if}
+						{#if c.redirects.more > 0}
+							<span class="muted host-sub nowrap">ほか {c.redirects.more} 件</span>
 						{/if}
 					</div>
 					<div class="connection-name muted">

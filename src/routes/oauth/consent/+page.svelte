@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { authClient } from '$lib/auth-client';
+	import { splitHost } from '$lib/format';
 
 	let { data } = $props();
 
@@ -36,11 +37,18 @@
 			{#if req.redirect.loopback}
 				<p class="host">この端末で<wbr />動いているアプリ<span class="host-sub">({req.redirect.host})</span></p>
 			{:else}
-				<p class="host">{req.redirect.host}</p>
+				{@const parts = splitHost(req.redirect.host)}
+				<!-- 先頭に紛らわしい名前を付けられるので、末尾 2 ラベルを主に、その前は薄く -->
+				<p class="host">
+					{#if parts.prefix}<span class="host-prefix">{parts.prefix}</span>{/if}<span class="host-domain"
+						>{parts.domain}</span
+					>
+				</p>
 			{/if}
 			<p class="client-name muted">
 				{#if req.clientName}
-					<span class="name" title={req.clientName}>"{req.clientName}"</span>
+					<!-- 省略は名前だけにかけ、引用符は残す -->
+					<span class="quoted">"<span class="name" title={req.clientName}>{req.clientName}</span>"</span>
 					<span class="nowrap">と名乗るアプリ</span>
 				{:else}
 					名前のないアプリ
@@ -125,6 +133,18 @@
 		overflow-wrap: anywhere;
 	}
 
+	.host-prefix {
+		font-weight: 400;
+		color: var(--text-dim);
+	}
+
+	/* 末尾 2 ラベルは途中で折らない(1 行に収まらないほど長いときだけ折る) */
+	.host-domain {
+		color: var(--text);
+		display: inline-block;
+		max-width: 100%;
+	}
+
 	.host-sub {
 		font-size: 0.6em;
 		font-weight: 400;
@@ -141,6 +161,11 @@
 		white-space: nowrap;
 	}
 
+
+	.quoted {
+		display: flex;
+		min-width: 0;
+	}
 
 	.name {
 		min-width: 0;

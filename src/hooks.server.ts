@@ -131,9 +131,30 @@ async function handleRegistration(event: RequestEvent, db: Database, auth: Auth,
 	return response;
 }
 
+// クリックジャッキング対策: どの応答も他サイトの iframe に入れさせない(同意画面の「許可する」を重ねて押させない)。
+// 既に CSP があれば frame-ancestors だけ足す。Response.redirect() などヘッダを変えられない応答は作り直す
+function denyFraming(response: Response): Response {
+	let res = response;
+	try {
+		res.headers.set('X-Frame-Options', 'DENY');
+	} catch {
+		res = new Response(response.body, response);
+		res.headers.set('X-Frame-Options', 'DENY');
+	}
+	const csp = res.headers.get('content-security-policy');
+	if (!csp) {
+		res.headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+	} else if (!/(^|;)\s*frame-ancestors\b/i.test(csp)) {
+		res.headers.set('Content-Security-Policy', `${csp}; frame-ancestors 'none'`);
+	}
+	return res;
+}
+
+export const handle: Handle = async (input) => denyFraming(await handleRequest(input));
+
 // D1 バインディングはリクエストごとに platform.env から取る必要があるため、
 // DB / Better Auth はここでリクエストごとに生成して locals に注入する(シングルトン禁止)。
-export const handle: Handle = async ({ event, resolve }) => {
+const handleRequest: Handle = async ({ event, resolve }) => {
 	if (isCrossSiteForm(event)) {
 		const message = `Cross-site ${event.request.method} form submissions are forbidden`;
 		return event.request.headers.get('accept') === 'application/json'

@@ -93,10 +93,29 @@ export async function loadConsentRequest(
 	return { clientName: client.name || null, redirect };
 }
 
+/** 一覧に出す戻り先の数。超えた分は「ほか n 件」にまとめる */
+const LISTED_REDIRECTS = 3;
+
+/** 連携中のアプリの戻り先の見せ方。ホスト名で重複を除き、先頭 3 件と残りの件数 */
+export type RedirectsView = { hosts: RedirectView[]; more: number };
+
+export function redirectsView(uris: string[]): RedirectsView {
+	const seen = new Set<string>();
+	const all: RedirectView[] = [];
+	for (const uri of uris) {
+		const view = redirectView(uri);
+		if (!view || seen.has(view.host)) continue;
+		seen.add(view.host);
+		all.push(view);
+	}
+	return { hosts: all.slice(0, LISTED_REDIRECTS), more: Math.max(0, all.length - LISTED_REDIRECTS) };
+}
+
 export type Connection = {
 	consentId: string;
 	clientName: string | null;
-	redirect: RedirectView | null;
+	/** 登録された戻り先すべて(hosts が空なら戻り先不明) */
+	redirects: RedirectsView;
 	/** 許可した日(同意の行を作った時刻、epoch ms) */
 	grantedAt: number;
 	/** 最後に使った日(リフレッシュトークンの発行の最新、epoch ms)。一度も無ければ null */
@@ -129,16 +148,13 @@ export async function listConnections(db: Database, actor: Actor): Promise<Conne
 		.where(eq(oauthConsent.userId, actor.userId))
 		.orderBy(desc(oauthConsent.createdAt));
 
-	return rows.map((r) => {
-		const first = toStringArray(r.redirectUris)[0];
-		return {
-			consentId: r.consentId,
-			clientName: r.name || null,
-			redirect: first ? redirectView(first) : null,
-			grantedAt: r.createdAt.getTime(),
-			lastUsedAt: r.lastUsedAt ? new Date(r.lastUsedAt).getTime() : null
-		};
-	});
+	return rows.map((r) => ({
+		consentId: r.consentId,
+		clientName: r.name || null,
+		redirects: redirectsView(toStringArray(r.redirectUris)),
+		grantedAt: r.createdAt.getTime(),
+		lastUsedAt: r.lastUsedAt ? new Date(r.lastUsedAt).getTime() : null
+	}));
 }
 
 /**
