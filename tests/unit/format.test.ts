@@ -27,7 +27,13 @@ describe('splitHost', () => {
 			prefix: 'claude.ai.auth-callback.example.',
 			domain: 'evil.example'
 		});
-		expect(splitHost('www.example.co.jp')).toEqual({ prefix: 'www.example.', domain: 'co.jp' });
+		expect(splitHost('www.example.co.jp')).toEqual({ prefix: 'www.', domain: 'example.co.jp' });
+		expect(splitHost('claude.ai.evil.workers.dev')).toEqual({ prefix: 'claude.ai.', domain: 'evil.workers.dev' });
+		expect(splitHost('evil.co.jp')).toEqual({ prefix: '', domain: 'evil.co.jp' });
+	});
+
+	it('末尾のドットは外して分ける', () => {
+		expect(splitHost('claude.ai.evil.example.')).toEqual({ prefix: 'claude.ai.', domain: 'evil.example' });
 	});
 
 	it('2 ラベル以下・IP はそのまま domain', () => {
