@@ -177,14 +177,17 @@ export async function hashIp(secret: string, ip: string | null | undefined): Pro
 }
 
 /**
- * 自分の登録記録を書いたあとに呼び、上限を超えていないかを数える(自分の 1 行も数に入る)。
- * 先に書いてから数えるので、同時に来た要求どうしでも上限を超えて通らない
+ * 登録を受けてよいかを数える。読むだけで、何も書かない。
+ * recorded が true なら、自分の記録を書いたあとの数え直し(自分の 1 行も数に入るので、上限 + 1 から拒否)。
+ * 書く前に一度、書いたあとにもう一度数えるので、同時に来た要求どうしでも上限を超えて通らない
  */
 export async function registrationLimit(
 	db: Database,
 	ipHash: string,
-	now: number
+	now: number,
+	recorded = false
 ): Promise<'ok' | 'ip' | 'global'> {
+	const own = recorded ? 1 : 0;
 	const [byIp] = await db
 		.select({ n: count() })
 		.from(oauthRegisterLog)
@@ -194,23 +197,23 @@ export async function registrationLimit(
 				gt(oauthRegisterLog.createdAt, new Date(now - REGISTER_IP_WINDOW_MS))
 			)
 		);
-	if (byIp.n > REGISTER_LIMIT_PER_IP) return 'ip';
+	if (byIp.n >= REGISTER_LIMIT_PER_IP + own) return 'ip';
 	const [all] = await db
 		.select({ n: count() })
 		.from(oauthRegisterLog)
 		.where(gt(oauthRegisterLog.createdAt, new Date(now - REGISTER_GLOBAL_WINDOW_MS)));
-	if (all.n > REGISTER_LIMIT_GLOBAL) return 'global';
+	if (all.n >= REGISTER_LIMIT_GLOBAL + own) return 'global';
 	return 'ok';
 }
 
-/** 登録を受ける前に 1 行書き、その id を返す */
+/** Better Auth に渡す前に 1 行書き、その id を返す(登録に失敗しても消さない。失敗も 1 回に数える) */
 export async function recordRegistration(db: Database, ipHash: string, now: number): Promise<string> {
 	const id = nanoid();
 	await db.insert(oauthRegisterLog).values({ id, ipHash, createdAt: new Date(now) });
 	return id;
 }
 
-/** 拒否した・登録に失敗した要求の記録を消す */
+/** 書いたあとの数え直しで上限を超えていた要求の記録を消す */
 export async function deleteRegistration(db: Database, id: string): Promise<void> {
 	await db.delete(oauthRegisterLog).where(eq(oauthRegisterLog.id, id));
 }
