@@ -39,7 +39,8 @@ INSERT INTO session (id, token, expires_at, created_at, updated_at, user_id) VAL
 " > /dev/null
 
 echo "[e2e] dev サーバー起動(port $PORT)"
-npm run dev -- --port "$PORT" --strictPort > /tmp/makuai-e2e-dev.log 2>&1 &
+# npm 経由だと kill が npm にしか届かず vite が残るので、vite を直接起動する(#44)
+node node_modules/vite/bin/vite.js dev --port "$PORT" --strictPort > /tmp/makuai-e2e-dev.log 2>&1 &
 DEV_PID=$!
 cleanup() {
 	kill "$DEV_PID" 2>/dev/null || true
