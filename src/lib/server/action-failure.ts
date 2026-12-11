@@ -11,6 +11,8 @@ export function actionFailure(e: ServiceError) {
 			error(403, e.message);
 		case 'group_forbidden':
 			return fail(403, { message: e.message });
+		case 'connection_not_found':
+			return fail(404, { message: e.message });
 		case 'conflict':
 			return fail(409, { message: e.message });
 		case 'invalid':

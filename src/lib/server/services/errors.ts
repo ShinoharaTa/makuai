@@ -5,6 +5,7 @@ export type ServiceErrorCode =
 	| 'event_not_found'
 	| 'not_owner'
 	| 'group_forbidden'
+	| 'connection_not_found'
 	| 'conflict'
 	| 'invalid'
 	| 'internal';
