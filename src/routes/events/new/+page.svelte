@@ -74,8 +74,8 @@
 	<div class="card form-card">
 		{#each slotRows as row, i (row)}
 			<div class="slot-row">
-				<input type="date" name="slot_date" bind:value={row.date} required={i === 0} aria-label="日付" />
-				<input type="time" name="slot_time" bind:value={row.time} required={i === 0} aria-label="開始時間" />
+				<input type="date" name="slot_date" bind:value={row.date} required={i === 0 && !slotRows.some((r) => r.date && r.time)} aria-label="日付" />
+				<input type="time" name="slot_time" bind:value={row.time} required={i === 0 && !slotRows.some((r) => r.date && r.time)} aria-label="開始時間" />
 				<input
 					type="text"
 					name="slot_label"
