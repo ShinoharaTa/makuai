@@ -163,3 +163,18 @@ export const answers = sqliteTable(
 		unique('answers_participant_slot_uq').on(table.participantId, table.slotId)
 	]
 );
+
+// OAuth の動的クライアント登録(DCR)の記録。登録口のレート制限に使う(oauth-register-guard.ts)。
+// IP は平文で持たない(HMAC の値だけ)。24 時間より古い行は登録成功時に消す。
+export const oauthRegisterLog = sqliteTable(
+	'oauth_register_log',
+	{
+		id: text('id').primaryKey(), // nanoid(21)
+		ipHash: text('ip_hash').notNull(),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull()
+	},
+	(table) => [
+		index('oauth_register_log_ip_created_idx').on(table.ipHash, table.createdAt),
+		index('oauth_register_log_created_idx').on(table.createdAt)
+	]
+);

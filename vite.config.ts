@@ -11,7 +11,10 @@ export default defineConfig({
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
 
-			adapter: adapter()
+			adapter: adapter(),
+
+			// CSRF の Origin 検査は src/hooks.server.ts で行う(OAuth のトークン交換を除外するため)
+			csrf: { trustedOrigins: ['*'] }
 		})
 	]
 });
