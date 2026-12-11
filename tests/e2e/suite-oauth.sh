@@ -165,6 +165,14 @@ check "20 並列の登録で 201 は 10 件以下" "yes" "$([ "$PAR_OK" -le 10 ]
 check "20 並列の残りは 429" "20" "$((PAR_OK + PAR_429))"
 check "並列のあと oauth_register_log は 201 の件数だけ" "$PAR_OK" "$(d1_json "SELECT COUNT(*) c FROM oauth_register_log" 'r[0].c')"
 clear_register_log
+# 検査は通るが Better Auth が 400 を返す本文でも 1 回に数える(拒否が書込なしで済むように)
+BAD_REG='{"redirect_uris":["http://127.0.0.1/cb"],"application_type":"web","token_endpoint_auth_method":"none"}'
+CODES=""
+for i in $(seq 1 15); do CODES="$CODES $(register "$BAD_REG" | head -1)"; done
+check "Better Auth が拒否する本文は 1〜10 回目が 400" "400 400 400 400 400 400 400 400 400 400" "$(echo $CODES | cut -d' ' -f1-10)"
+check "11 回目以降は 429" "429 429 429 429 429" "$(echo $CODES | cut -d' ' -f11-15)"
+check "記録は 10 行で頭打ち" "10" "$(d1_json "SELECT COUNT(*) c FROM oauth_register_log" 'r[0].c')"
+clear_register_log
 NOWMS=$(node -e 'console.log(Date.now())')
 npx wrangler d1 execute makuai --local --command "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200) INSERT INTO oauth_register_log (id, ip_hash, created_at) SELECT 'g' || i, printf('%032d', i), $NOWMS FROM n" > /dev/null
 check "全体で 24 時間に 200 件あると登録は 429" "429" "$(register "$LOOPBACK_REG" | head -1)"

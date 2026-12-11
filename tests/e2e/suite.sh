@@ -30,7 +30,7 @@ create_event() { # create_event <title> <date1> <date2> <date3> -> event id
     --data-urlencode "slot_date=$2" --data-urlencode 'slot_time=13:00' --data-urlencode 'slot_label=昼の部' \
     --data-urlencode "slot_date=$3" --data-urlencode 'slot_time=18:00' --data-urlencode 'slot_label=夜の部' \
     --data-urlencode "slot_date=$4" --data-urlencode 'slot_time=12:00' --data-urlencode 'slot_label=最終日' \
-    | sed 's|.*/e/||'
+    | sed 's|.*/e/||; s|?.*||'
 }
 
 slots_of() {
@@ -46,6 +46,10 @@ echo "== 1. イベント作成"
 EID=$(create_event 'E2E ガード検証' 2026-08-01 2026-08-01 2026-08-02)
 check "作成後 /e/<id> へリダイレクト" "yes" "$([ -n "$EID" ] && [[ "$EID" != *"/"* ]] && echo yes || echo no)"
 read -r -a SLOTS <<< "$(slots_of "$EID")"
+LOC=$(curl -s -o /dev/null -w '%{redirect_url}' -X POST "$BASE/events/new?/create" \
+  -H "Cookie: $ALICE" -H "$ORIGIN" -H "$ACCEPT" \
+  --data-urlencode 'title=E2E 作成直後' --data-urlencode 'slot_date=2026-08-01' --data-urlencode 'slot_time=13:00')
+check "作成直後は ?created=1 付きで戻る(共有カード #64)" "yes" "$([[ "$LOC" == *"/e/"*"?created=1" ]] && echo yes || echo no)"
 S1=${SLOTS[0]}; S2=${SLOTS[1]}; S3=${SLOTS[2]}
 check "スロットが3件できている" "3" "${#SLOTS[@]}"
 
@@ -157,6 +161,10 @@ check "未ログイン GET は 200(ティーザー)" "200" "$CODE"
 BODY=$(curl -s "$BASE/e/$EID")
 check "OGP タグが出る" "yes" "$(echo "$BODY" | grep -q 'og:title' && echo yes || echo no)"
 check "参加者名がリークしない" "yes" "$(echo "$BODY" | grep -q 'ボブ' && echo no || echo yes)"
+# S1 は 7. で 2026-08-08 13:30 に変更済み
+check "候補の日時とラベルが出る" "yes" "$(echo "$BODY" | grep -q '8/8(土) 13:30' && echo "$BODY" | grep -q '昼の部' && echo yes || echo no)"
+check "○△× の回答がリークしない" "yes" "$(echo "$BODY" | grep -qE '○|△|×|"(yes|maybe|no)"' && echo no || echo yes)"
+check "スロットの内部 ID がリークしない" "yes" "$(echo "$BODY" | grep -qE "$S1|$S2|$S3" && echo no || echo yes)"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/e/xxxxxxxxxxxxxxxxxxxxx")
 check "存在しない ID は 404" "404" "$CODE"
 
@@ -410,6 +418,7 @@ GEV=$(curl -s -o /dev/null -w '%{redirect_url}' -X POST "$BASE/events/new?/creat
   --data-urlencode 'title=グループ遠征2027' --data-urlencode "group_id=$GID" \
   --data-urlencode 'slot_date=2027-02-06' --data-urlencode 'slot_time=13:00' --data-urlencode 'slot_label=昼の部')
 GEV=${GEV##*/e/}
+GEV=${GEV%%\?*}
 check "グループ宛イベント作成" "yes" "$([ -n "$GEV" ] && [[ "$GEV" != *"/"* ]] && echo yes || echo no)"
 BDASH=$(curl -s "$BASE/" -H "Cookie: $BOB")
 check "未回答でもボブのダッシュボードに出る" "yes" "$(echo "$BDASH" | grep -q 'グループ遠征2027' && echo yes || echo no)"

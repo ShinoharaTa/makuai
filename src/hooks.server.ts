@@ -51,6 +51,8 @@ async function readBodyCapped(request: Request, max: number): Promise<string | n
 		if (done) break;
 		size += value.byteLength;
 		if (size > max) {
+			// cancel() だと vite dev(Node)が応答を返す前に接続を切る(e2e の chunked で再現)。
+			// 読み残しは捨てられるので、ロックを外すだけにする
 			reader.releaseLock();
 			return null;
 		}
@@ -66,9 +68,10 @@ async function readBodyCapped(request: Request, max: number): Promise<string | n
 }
 
 // POST /api/auth/oauth2/register(未認証の動的クライアント登録)。
-// 大きさ → 本文の作り直し → 記録を 1 行書いてから上限確認 → Cookie / Authorization を外して Better Auth へ
-// → 201 なら掃除、それ以外なら記録を消す。
-// 先に書いてから数えるのは、同時に来た要求で上限を超えないため。拒否のときは D1 に何も残さない。
+// 大きさ → 本文の作り直し → 上限確認(読むだけ) → 記録を 1 行書いて数え直し
+// → Cookie / Authorization を外して Better Auth へ → 201 なら掃除。
+// 書く前の確認で拒否するときは D1 に書かない。書いたあとの数え直しは同時に来た要求で上限を超えないため。
+// Better Auth が 201 以外を返しても記録は消さない(失敗も 1 回に数え、拒否を書込なしに保つ)。
 async function handleRegistration(event: RequestEvent, db: Database, auth: Auth, secret: string) {
 	const declared = Number(event.request.headers.get('content-length') ?? '0');
 	if (declared > MAX_REGISTRATION_BODY_BYTES) {
@@ -98,13 +101,16 @@ async function handleRegistration(event: RequestEvent, db: Database, auth: Auth,
 	}
 	const now = Date.now();
 	const ipHash = await hashIp(secret, address);
-	const logId = await recordRegistration(db, ipHash, now);
-	if ((await registrationLimit(db, ipHash, now)) !== 'ok') {
-		await deleteRegistration(db, logId);
-		return json(
+	const tooMany = () =>
+		json(
 			{ error: 'temporarily_unavailable', error_description: 'too many registrations' },
 			{ status: 429, headers: { 'Retry-After': '3600' } }
 		);
+	if ((await registrationLimit(db, ipHash, now)) !== 'ok') return tooMany();
+	const logId = await recordRegistration(db, ipHash, now);
+	if ((await registrationLimit(db, ipHash, now, true)) !== 'ok') {
+		await deleteRegistration(db, logId);
+		return tooMany();
 	}
 
 	// ログイン中の人が叩いても「持ち主なし」の登録にする(掃除の条件を 1 つにするため)
@@ -113,20 +119,10 @@ async function handleRegistration(event: RequestEvent, db: Database, auth: Auth,
 	headers.delete('authorization');
 	headers.delete('content-length');
 	headers.set('content-type', 'application/json');
-	let response: Response;
-	try {
-		response = await auth.handler(
-			new Request(event.request.url, { method: 'POST', headers, body: JSON.stringify(result.body) })
-		);
-	} catch (e) {
-		await deleteRegistration(db, logId);
-		throw e;
-	}
-
-	if (response.status !== 201) {
-		await deleteRegistration(db, logId);
-		return response;
-	}
+	const response = await auth.handler(
+		new Request(event.request.url, { method: 'POST', headers, body: JSON.stringify(result.body) })
+	);
+	if (response.status !== 201) return response;
 	try {
 		await cleanupOAuthClients(db, now);
 	} catch (e) {
