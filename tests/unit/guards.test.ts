@@ -31,6 +31,12 @@ describe('answerBlockedReason', () => {
 		expect(answerBlockedReason(event({ status: 'suspended' }))).toMatch('募集停止中');
 	});
 
+	it('確定後に suspended なら「締め切り」の文言(調整中とは言わない)', () => {
+		const reason = answerBlockedReason(event({ status: 'suspended', confirmedSlotId: 's1' }));
+		expect(reason).toMatch('日程が決まったので、回答はいったん締め切っています');
+		expect(reason).not.toMatch('調整');
+	});
+
 	it('確定していても open なら回答可(確定はステータスと独立)', () => {
 		expect(answerBlockedReason(event({ confirmedSlotId: 's1' }))).toBeNull();
 	});

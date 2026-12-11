@@ -33,7 +33,9 @@ export function requireOwner(event: EventRow, user: { id: string } | null): void
 // ステータスは open ⇄ suspended の2値トグルなので、ブロックされるのは suspended のみ。
 export function answerBlockedReason(event: EventRow): string | null {
 	if (event.status === 'suspended') {
-		return 'ただいま募集停止中です(候補の調整中)。再開までお待ちください';
+		// 確定後の停止に「調整中」と出すと「◯◯に決定!」と矛盾するので文言を分ける(判定は同じ)
+		if (event.confirmedSlotId) return '日程が決まったので、回答はいったん締め切っています';
+		return 'ただいま募集停止中です。候補の調整が終わるまで、回答は一時お休みです';
 	}
 	return null;
 }
