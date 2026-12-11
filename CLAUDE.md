@@ -24,6 +24,7 @@ MVP 実装済み(2026-07-05)。Google ログイン、イベント作成(日時�
 - 運用コストゼロ(無料枠内)が必須要件。Firebase 等の別エコシステムは足さない
 - D1/認証インスタンスはシングルトン禁止。`src/hooks.server.ts` でリクエストごとに生成して `locals` へ注入
 - 回答可否・権限のガードは `src/lib/server/guards.ts` に集約。**検証と書込は `src/lib/server/services/` に置く。form action は services を呼ぶだけにし、DB へ直接書かない**(UI の disabled は補助にすぎない)。ステータスに終端はなく(closed は 2026-07-05 に廃止 #14)、回答をブロックするのは suspended のみ。日程確定はステータスと独立した属性で、変更・解除可能
+- MCP 向け OAuth(README「MCP 向け OAuth」): `/mcp` は Bearer のみで Cookie を見ない / SvelteKit の CSRF 検査は無効化し、同じ判定を `hooks.server.ts` の先頭で行う(除外はトークン交換と revoke だけ) / 登録口(`/api/auth/oauth2/register`)は hooks で検査・上限確認してから Better Auth に渡す
 - `use:enhance` は `onsubmit` の `preventDefault()` を無視する。確認ダイアログは enhance コールバックの `cancel()` で実装すること(#13 の教訓)
 
 ## 絶対に守る設計原則

@@ -40,12 +40,16 @@ npm run preview   # build + wrangler dev(http://localhost:8787)
 
 ```sh
 npm run test:unit   # vitest(guards / format のユニットテスト)
-npm run test:e2e    # ローカル D1 + dev サーバー(port 4173)で curl E2E(44項目)
+npm run test:e2e    # ローカル D1 + dev サーバーで curl E2E
 npm test            # 両方
+E2E_ONLY=oauth npm run test:e2e   # OAuth 編だけ
 ```
 
 > **注意**: `test:e2e` はローカル D1 のアプリテーブルを消してテスト用ユーザーを投入する。
-> 署名済みセッション Cookie を直接生成するため Google ログインは不要。`.dev.vars` がなければ自動生成される。
+> 署名済みセッション Cookie を直接生成するため Google ログインは不要。`.dev.vars` がなければ自動生成される
+> (`BETTER_AUTH_URL=http://localhost:${E2E_PORT:-4173}`)。
+> dev サーバーのポートは `.dev.vars` の `BETTER_AUTH_URL` から取る(OAuth の発行者とオリジンを一致させるため)。
+> `E2E_PORT` を指定してそれと食い違うときは、起動前にエラーで止まる。
 
 PR と develop / main への push で GitHub Actions(型チェック → unit → e2e → build)が実行される(`.github/workflows/ci.yml`)。
 
@@ -63,6 +67,39 @@ npm run db:migrate:local  # ローカルに適用
 ```sh
 npx auth generate --config scripts/auth-cli-config.ts --output src/lib/server/db/auth-schema.ts --yes
 ```
+
+`scripts/auth-cli-config.ts` のプラグイン(`jwt` / `mcp`)は `auth.ts` と揃えておく。
+再生成のあとは `npm run db:generate` でマイグレーションを作り、ローカル・develop・本番の順に適用する
+(`npm run db:migrate:local` / `db:migrate:dev` / `db:migrate:remote`)。デプロイより先に適用すること。
+
+## MCP 向け OAuth(認可サーバ)
+
+同じ Worker の `/mcp` を MCP サーバにするための OAuth 2.1 認可サーバ。Better Auth の `mcp()` プラグイン
+(`src/lib/server/auth.ts`)で動く。表は `migrations/0005_oauth.sql`(Better Auth の 8 表 + `oauth_register_log`)。
+
+- メタデータ: `/.well-known/oauth-protected-resource/mcp` と `/.well-known/oauth-authorization-server/api/auth`。
+  SvelteKit のルートではなく、`src/hooks.server.ts` が Better Auth に直接渡している
+- `/mcp` は `Authorization: Bearer <JWT>` だけで認証する(Cookie は見ない)。JWT の検証後に `oauth_consent` が
+  残っているかを毎回確かめるので、同意を消せば期限内のトークンでも止まる
+- **署名鍵と `BETTER_AUTH_SECRET`**: アクセストークンの署名鍵(Ed25519)は初回に作られて `jwks` 表に入り、
+  秘密鍵は `BETTER_AUTH_SECRET` で暗号化される。新しい secret は増えない。
+  `BETTER_AUTH_SECRET` を変えると鍵が読めなくなるので、`jwks` 表の行を消して作り直させる必要があり、
+  MCP の接続はすべてつなぎ直しになる(Web のログインもやり直し)
+
+### クライアント登録(DCR)の上限と掃除
+
+`POST /api/auth/oauth2/register` は未ログインで叩ける。`src/hooks.server.ts` が先に受けて検査してから Better Auth に渡す。
+
+| 決まり | 値 | 変える場所 |
+|---|---|---|
+| 同じ IP からの登録 | 1 時間に 10 件まで(超えたら 429 + `Retry-After: 3600`)| `src/lib/server/oauth-register-guard.ts` の定数 |
+| 全体の登録 | 24 時間に 200 件まで(D1 の書込枠を守る本体)| 同上 |
+| 本文 | 4,096 バイトまで。`client_name` は 60 文字、`redirect_uris` は 5 件・各 255 文字まで | 同上 |
+| 戻り先 | `https:`(ループバック以外)か、`http:` の `localhost` / `127.0.0.1` / `[::1]` だけ | 同上 |
+| 掃除 | 持ち主なし・登録から 7 日超・生きているリフレッシュトークンなしのクライアントを、登録が成功したついでに消す(1 回 50 件)。24 時間より古い登録記録と、期限切れのリフレッシュトークン(1 回 200 件)も消す | `src/lib/server/services/oauth-clients.ts` |
+
+IP は平文で保存しない(`BETTER_AUTH_SECRET` を鍵にした HMAC。IPv6 は先頭 64 ビットで数える)。
+拒否した要求は D1 に書かない。ロゴ・URL・`jwks_uri` などの項目は保存せずに落とす。
 
 ## ブランチ運用
 

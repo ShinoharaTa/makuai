@@ -1,5 +1,7 @@
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { jwt } from 'better-auth/plugins';
+import { mcp } from '@better-auth/mcp';
 import type { Database } from './db';
 import * as schema from './db/schema';
 
@@ -10,6 +12,14 @@ export interface AuthEnv {
 	GOOGLE_CLIENT_SECRET: string;
 }
 
+// MCP クライアント(/mcp)向け OAuth のスコープ。PR5 で 'answers:write' を足す
+export const MCP_SCOPES = ['offline_access', 'events:read'];
+
+// コネクタに入れる URL と完全一致させる(トークンの aud になる)
+export function mcpResource(env: Pick<AuthEnv, 'BETTER_AUTH_URL'>) {
+	return `${env.BETTER_AUTH_URL}/mcp`;
+}
+
 // D1 はリクエストごとに platform.env から取る必要があるため、
 // シングルトンにせず hooks.server.ts でリクエストごとに生成する。
 export function createAuth(db: Database, env: AuthEnv) {
@@ -17,6 +27,8 @@ export function createAuth(db: Database, env: AuthEnv) {
 		baseURL: env.BETTER_AUTH_URL,
 		secret: env.BETTER_AUTH_SECRET,
 		database: drizzleAdapter(db, { provider: 'sqlite', schema }),
+		// mcp() は jwt の /token と set-auth-jwt ヘッダを使わない
+		disabledPaths: ['/token'],
 		socialProviders: {
 			google: {
 				clientId: env.GOOGLE_CLIENT_ID,
@@ -25,7 +37,24 @@ export function createAuth(db: Database, env: AuthEnv) {
 				// 基本ログインのスコープは変えず、freebusy スコープは linkSocial で追加同意を取る
 				accessType: 'offline'
 			}
-		}
+		},
+		plugins: [
+			jwt({ disableSettingJwtHeader: true }),
+			mcp({
+				loginPage: '/login',
+				consentPage: '/oauth/consent',
+				resource: mcpResource(env),
+				// openid / profile / email は入れない(ID トークンもメールも出さない)
+				scopes: MCP_SCOPES,
+				// リクエストごとに createAuth するので、oauth_resource の読み込みは isolate で 1 回にする
+				resourceSeedScope: 'process',
+				// 未認証の動的クライアント登録(DCR)。登録口の検査・上限は hooks.server.ts で先に行う
+				allowDynamicClientRegistration: true,
+				allowUnauthenticatedClientRegistration: true,
+				// application_type を省いた登録で、ループバックの戻り先なら native と見なす
+				clientRegistrationDefaultApplicationType: 'infer'
+			})
+		]
 	});
 }
 

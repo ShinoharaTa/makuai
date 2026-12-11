@@ -1,12 +1,106 @@
-import type { Handle } from '@sveltejs/kit';
+import { json, text, type Handle, type RequestEvent } from '@sveltejs/kit';
 import { building } from '$app/environment';
 import { svelteKitHandler } from 'better-auth/svelte-kit';
-import { createDb } from '$lib/server/db';
-import { createAuth } from '$lib/server/auth';
+import { createDb, type Database } from '$lib/server/db';
+import { createAuth, type Auth } from '$lib/server/auth';
+import {
+	MAX_REGISTRATION_BODY_BYTES,
+	hashIp,
+	recordRegistration,
+	registrationLimit,
+	sanitizeRegistration,
+	type RegistrationError
+} from '$lib/server/oauth-register-guard';
+import { cleanupOAuthClients } from '$lib/server/services/oauth-clients';
+
+// SvelteKit の CSRF 検査(csrf.trustedOrigins: ['*'] で無効化済み)をここで行う。
+// 判定は SvelteKit と同じ: form 系の Content-Type で、Origin が無いか自サイトと違えば 403。
+// 除外は OAuth のトークン交換と revoke だけ(MCP クライアントは Origin なしの form POST で来る。
+// Cookie を使わず、コードと PKCE / リフレッシュトークンで守られる)。
+// SvelteKit と違い dev でも検査する(e2e で確かめるため)。
+const CSRF_EXEMPT_PATHS = new Set(['/api/auth/oauth2/token', '/api/auth/oauth2/revoke']);
+const FORM_CONTENT_TYPES = new Set([
+	'application/x-www-form-urlencoded',
+	'multipart/form-data',
+	'text/plain',
+	'application/x-sveltekit-formdata'
+]);
+
+function isCrossSiteForm(event: RequestEvent): boolean {
+	const { request, url } = event;
+	if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return false;
+	const type = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
+	if (!FORM_CONTENT_TYPES.has(type)) return false;
+	if (CSRF_EXEMPT_PATHS.has(url.pathname)) return false;
+	return request.headers.get('origin') !== url.origin;
+}
+
+function registrationError(status: number, error: RegistrationError, description: string) {
+	return json({ error, error_description: description }, { status });
+}
+
+// POST /api/auth/oauth2/register(未認証の動的クライアント登録)。
+// 大きさ → 上限 → 本文の作り直し → Cookie / Authorization を外して Better Auth へ → 201 なら記録と掃除。
+// 拒否のときは D1 に何も書かない。
+async function handleRegistration(event: RequestEvent, db: Database, auth: Auth, secret: string) {
+	const declared = Number(event.request.headers.get('content-length') ?? '0');
+	if (declared > MAX_REGISTRATION_BODY_BYTES) {
+		return registrationError(400, 'invalid_client_metadata', 'request body is too large');
+	}
+	const raw = await event.request.text();
+	if (new TextEncoder().encode(raw).byteLength > MAX_REGISTRATION_BODY_BYTES) {
+		return registrationError(400, 'invalid_client_metadata', 'request body is too large');
+	}
+
+	const now = Date.now();
+	const ipHash = await hashIp(secret, event.getClientAddress());
+	if ((await registrationLimit(db, ipHash, now)) !== 'ok') {
+		return json(
+			{ error: 'temporarily_unavailable', error_description: 'too many registrations' },
+			{ status: 429, headers: { 'Retry-After': '3600' } }
+		);
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return registrationError(400, 'invalid_client_metadata', 'request body must be JSON');
+	}
+	const result = sanitizeRegistration(parsed);
+	if (!result.ok) return registrationError(400, result.error, result.description);
+
+	// ログイン中の人が叩いても「持ち主なし」の登録にする(掃除の条件を 1 つにするため)
+	const headers = new Headers(event.request.headers);
+	headers.delete('cookie');
+	headers.delete('authorization');
+	headers.delete('content-length');
+	headers.set('content-type', 'application/json');
+	const response = await auth.handler(
+		new Request(event.request.url, { method: 'POST', headers, body: JSON.stringify(result.body) })
+	);
+
+	if (response.status === 201) {
+		try {
+			await recordRegistration(db, ipHash, now);
+			await cleanupOAuthClients(db, now);
+		} catch (e) {
+			console.error('[oauth-register] record/cleanup failed:', e instanceof Error ? e.message : e);
+		}
+	}
+	return response;
+}
 
 // D1 バインディングはリクエストごとに platform.env から取る必要があるため、
 // DB / Better Auth はここでリクエストごとに生成して locals に注入する(シングルトン禁止)。
 export const handle: Handle = async ({ event, resolve }) => {
+	if (isCrossSiteForm(event)) {
+		const message = `Cross-site ${event.request.method} form submissions are forbidden`;
+		return event.request.headers.get('accept') === 'application/json'
+			? json({ message }, { status: 403 })
+			: text(message, { status: 403 });
+	}
+
 	if (building || !event.platform) {
 		return resolve(event);
 	}
@@ -15,6 +109,25 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const auth = createAuth(db, event.platform.env);
 	event.locals.db = db;
 	event.locals.auth = auth;
+	event.locals.user = null;
+	event.locals.session = null;
+
+	const path = event.url.pathname;
+
+	// OAuth のメタデータ(RFC 9728 / RFC 8414)は Better Auth のプラグインが自分で答える。
+	// svelteKitHandler は /api/auth/* しか渡さないので、ここで直接渡す
+	if (path.startsWith('/.well-known/oauth-')) {
+		return auth.handler(event.request);
+	}
+
+	if (event.request.method === 'POST' && path === '/api/auth/oauth2/register') {
+		return handleRegistration(event, db, auth, event.platform.env.BETTER_AUTH_SECRET);
+	}
+
+	// /mcp は Bearer トークンだけで認証する。Cookie のセッションは見ない
+	if (path === '/mcp' || path.startsWith('/mcp/')) {
+		return resolve(event);
+	}
 
 	const session = await auth.api.getSession({ headers: event.request.headers });
 	event.locals.user = session?.user ?? null;
