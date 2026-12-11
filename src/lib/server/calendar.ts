@@ -8,10 +8,16 @@ import { account } from './db/schema';
 // 予定のタイトル・内容・場所は取得すらしない(REQUIREMENTS プライバシー原則)
 export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.freebusy';
 
-export async function hasCalendarConnection(db: Database, userId: string): Promise<boolean> {
+// ユーザーの Google アカウント行(account 表)。無ければ null
+export async function findGoogleAccount(db: Database, userId: string) {
 	const row = await db.query.account.findFirst({
 		where: and(eq(account.userId, userId), eq(account.providerId, 'google'))
 	});
+	return row ?? null;
+}
+
+export async function hasCalendarConnection(db: Database, userId: string): Promise<boolean> {
+	const row = await findGoogleAccount(db, userId);
 	return Boolean(row?.scope?.includes('calendar.freebusy'));
 }
 
@@ -23,13 +29,17 @@ export async function hasCalendarConnection(db: Database, userId: string): Promi
  */
 export async function fetchBusyWindows(
 	auth: Auth,
+	db: Database,
 	userId: string,
 	timeMinIso: string,
 	timeMaxIso: string
 ): Promise<BusyWindow[] | null> {
 	try {
+		const googleAccount = await findGoogleAccount(db, userId);
+		if (!googleAccount) return null;
+		// accountId は Google 側の ID ではなく account 表の id
 		const { accessToken } = await auth.api.getAccessToken({
-			body: { providerId: 'google', userId }
+			body: { accountId: googleAccount.id, userId }
 		});
 		if (!accessToken) {
 			console.error('[calendar] getAccessToken returned empty accessToken');

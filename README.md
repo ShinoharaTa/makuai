@@ -61,7 +61,7 @@ npm run db:migrate:local  # ローカルに適用
 (`src/lib/server/db/auth-schema.ts`)。認証設定を変えた場合は再生成:
 
 ```sh
-npx @better-auth/cli generate --config scripts/auth-cli-config.ts --output src/lib/server/db/auth-schema.ts --yes
+npx auth generate --config scripts/auth-cli-config.ts --output src/lib/server/db/auth-schema.ts --yes
 ```
 
 ## ブランチ運用

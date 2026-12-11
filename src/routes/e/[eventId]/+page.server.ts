@@ -59,6 +59,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		const dates = unanswered.map((s) => s.date).sort();
 		busy = await fetchBusyWindows(
 			locals.auth,
+			db,
 			locals.user!.id,
 			`${dates[0]}T00:00:00+09:00`,
 			`${dates[dates.length - 1]}T23:59:59+09:00`
