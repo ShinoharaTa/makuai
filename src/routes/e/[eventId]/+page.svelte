@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
+	import { authClient } from '$lib/auth-client';
 	import MarkSelector from '$lib/components/MarkSelector.svelte';
 	import SectionTitle from '$lib/components/SectionTitle.svelte';
 	import StatusChip from '$lib/components/StatusChip.svelte';
@@ -74,6 +75,25 @@
 		return best;
 	});
 
+	// ティーザーから直接 Google ログインを始め、ログイン後はこのページへ戻す。
+	// JS が無いときはリンク先の /login に進む
+	let signingIn = $state(false);
+	let signInError = $state('');
+	async function signInFromTeaser(e: MouseEvent) {
+		e.preventDefault();
+		if (signingIn) return;
+		signingIn = true;
+		signInError = '';
+		const { error } = await authClient.signIn.social({
+			provider: 'google',
+			callbackURL: `/e/${data.event.id}`
+		});
+		if (error) {
+			signInError = 'ログインに失敗しました。少し待ってからもう一度お試しください。';
+			signingIn = false;
+		}
+	}
+
 	async function copyShareUrl() {
 		await navigator.clipboard.writeText(page.url.origin + `/e/${data.event.id}`);
 		copied = true;
@@ -102,6 +122,9 @@
 	}
 </script>
 
+<!-- Google から「戻る」で bfcache 復帰したとき、接続中のままにしない -->
+<svelte:window onpageshow={() => (signingIn = false)} />
+
 <svelte:head>
 	<title>{data.event.title} — 幕間 makuai</title>
 	<meta name="description" content={ogDescription} />
@@ -122,12 +145,38 @@
 			<h1>{data.event.title}</h1>
 			{#if data.event.venue}<p class="muted">@ {data.event.venue}</p>{/if}
 			<p class="teaser-stats">
-				候補 <strong>{data.slotCount}</strong> 件 ・ <strong>{data.participantCount}</strong> 人が回答中
+				候補 <strong>{data.slotCount}</strong> 件 ・
+				{#if data.participantCount > 0}
+					<strong>{data.participantCount}</strong> 人が回答中
+				{:else}
+					一番乗りで回答しよう
+				{/if}
 			</p>
-			<a href="/login?redirectTo=/e/{data.event.id}" class="btn btn-primary">
-				Google でログインして回答する
+			{#if signInError}
+				<p class="error-note">{signInError}</p>
+			{/if}
+			<a
+				href="/login?redirectTo=/e/{data.event.id}"
+				class="btn btn-primary"
+				class:disabled={signingIn}
+				aria-disabled={signingIn}
+				onclick={signInFromTeaser}
+			>
+				{signingIn ? '接続中…' : 'Google でログインして回答する'}
 			</a>
 			<p class="muted small">回答にはログインが必要です。みんなの回答もログイン後に見られます。</p>
+			<!-- 候補の日時だけ見せる(誰が行けるかはログイン後) -->
+			{#if data.slots.length > 0}
+				<ul class="teaser-slots" aria-label="候補の日時">
+					{#each data.slots as slot, i (i)}
+						<li class:cancelled={slot.isCancelled}>
+							<span class="slot-text">{formatSlot({ ...slot, label: '' })}</span>
+							{#if slot.label}<span class="slot-text slot-label">{slot.label}</span>{/if}
+							{#if slot.isCancelled}<span class="chip chip-cancelled">中止</span>{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
 		</div>
 	</section>
 {:else}
@@ -304,13 +353,18 @@
 			};
 		}}
 	>
+		<p class="mark-legend" id="mark-legend">
+			<span class="mark-yes">○</span> 行ける /
+			<span class="mark-maybe">△</span> たぶん /
+			<span class="mark-no">×</span> 行けない{#if !data.blockedReason}・もう一度押すと未回答{/if}
+		</p>
 		<div class="matrix-wrap">
 			<table class="matrix">
 				<thead>
 					<tr>
 						<th class="slot-col">候補の日時</th>
-						<th class="me-col">あなた</th>
 						<th class="count-col">集計</th>
+						<th class="me-col">あなた</th>
 						{#each others as p (p.id)}
 							<th class="person-col" title={p.name}>
 								{#if p.image}
@@ -326,16 +380,27 @@
 						{@const counts = data.detail.counts[slot.id]}
 						{@const suggested =
 							!slot.isCancelled && !data.myMarks[slot.id] ? data.suggestions[slot.id] : undefined}
+						{@const isConfirmed = slot.id === data.event.confirmedSlotId}
 						<tr
 							class:cancelled={slot.isCancelled}
 							class:best={slot.id === bestSlotId && !confirmedSlot}
-							class:confirmed={slot.id === data.event.confirmedSlotId}
+							class:confirmed={isConfirmed}
 						>
 							<td class="slot-col">
-								{#if slot.id === data.event.confirmedSlotId}🎫{/if}
-								{formatSlot(slot)}
-								{#if slot.isCancelled}<span class="chip chip-cancelled">中止</span>{/if}
-								{#if suggested}<span class="suggested-tag">✨</span>{/if}
+								<span class="slot-when slot-text">{formatSlot({ ...slot, label: '' })}</span>
+								<!-- 1 行目は日付と時刻だけ。印は幅を取るので 2 行目に置く -->
+								{#if slot.label || slot.isCancelled || isConfirmed || suggested}
+									<span class="slot-sub">
+										{#if isConfirmed}🎫{/if}
+										{#if slot.label}<span class="slot-text">{slot.label}</span>{/if}
+										{#if slot.isCancelled}<span class="chip chip-cancelled">中止</span>{/if}
+										{#if suggested}<span class="suggested-tag">✨</span>{/if}
+									</span>
+								{/if}
+							</td>
+							<td class="count-col">
+								<span class="count-yes">○{counts.yes}</span>
+								<span class="count-maybe">△{counts.maybe}</span>
 							</td>
 							<td class="me-col">
 								{#if slot.isCancelled}
@@ -351,12 +416,9 @@
 										compact
 										disabled={Boolean(data.blockedReason)}
 										label={formatSlot(slot)}
+										describedby="mark-legend"
 									/>
 								{/if}
-							</td>
-							<td class="count-col">
-								<span class="count-yes">○{counts.yes}</span>
-								<span class="count-maybe">△{counts.maybe}</span>
 							</td>
 							{#each others as p (p.id)}
 								{@const mark = data.detail.marks[p.id]?.[slot.id]}
@@ -438,6 +500,49 @@
 	.teaser-stats strong {
 		color: var(--gold);
 		font-size: 1.2em;
+	}
+
+	.teaser-slots {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		width: 100%;
+		max-width: 20rem;
+		display: grid;
+		text-align: left;
+	}
+
+	.teaser-slots li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0 0.6rem;
+		padding: 0.4rem 0.2rem;
+		border-bottom: 1px solid var(--border);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.teaser-slots li:last-child {
+		border-bottom: none;
+	}
+
+	.teaser-slots .slot-label {
+		color: var(--text-dim);
+		font-size: 0.9em;
+	}
+
+	.teaser-slots li.cancelled {
+		color: var(--text-dim);
+	}
+
+	.teaser-slots li.cancelled .slot-text {
+		text-decoration: line-through;
+	}
+
+	/* <a> には :disabled が効かないので、接続中は見た目と二重押しだけ止める */
+	.teaser-card .btn.disabled {
+		opacity: 0.45;
+		pointer-events: none;
 	}
 
 	.small {
@@ -595,22 +700,67 @@
 		overflow-x: auto;
 	}
 
+	.mark-legend {
+		margin: 0.4em 0 0.6em;
+		font-size: 0.85em;
+		color: var(--text-dim);
+	}
+
+	.mark-legend span {
+		font-weight: 700;
+	}
+
+	/* 固定した日時列の罫線が消えないよう separate にし、線は右と下だけ引いて二重にしない */
 	.matrix {
-		border-collapse: collapse;
+		border-collapse: separate;
+		border-spacing: 0;
 		width: 100%;
-		min-width: 480px;
 	}
 
 	.matrix th,
 	.matrix td {
-		border: 1px solid var(--border);
-		padding: 0.5em 0.7em;
+		border-right: 1px solid var(--border);
+		border-bottom: 1px solid var(--border);
+		padding: 0.5em 0.6em;
 		text-align: center;
 		white-space: nowrap;
 	}
 
+	.matrix thead th {
+		border-top: 1px solid var(--border);
+	}
+
+	/* 日時は 2 行(日付と時刻 / ラベル)で細くし、右へ送っても残す。行の色が透けないよう不透明 */
 	.matrix .slot-col {
+		position: sticky;
+		left: 0;
+		z-index: 1;
+		width: 7.5em;
+		min-width: 7.5em;
+		max-width: 7.5em;
+		padding: 0.4em 0.5em;
 		text-align: left;
+		white-space: normal;
+		line-height: 1.35;
+		background: var(--bg);
+		border-left: 1px solid var(--border);
+	}
+
+	.slot-when {
+		display: block;
+		font-size: 0.9em;
+		white-space: nowrap;
+	}
+
+	.slot-sub {
+		display: block;
+		font-size: 0.8em;
+		color: var(--text-dim);
+		overflow-wrap: anywhere;
+	}
+
+	.matrix .me-col {
+		padding: 0.3em 0.4em;
 	}
 
 	.me-col {
@@ -674,10 +824,21 @@
 		background: color-mix(in srgb, var(--gold) 10%, transparent);
 	}
 
+	tr.best .slot-col {
+		background: color-mix(in srgb, var(--yes) 8%, var(--bg));
+	}
+
+	tr.confirmed .slot-col {
+		background: color-mix(in srgb, var(--gold) 10%, var(--bg));
+	}
+
 	/* 線は日時にだけ引く。記号に重ねると ⊖ に見えるので、記号は薄くするだけ */
 	tr.cancelled .slot-col {
-		text-decoration: line-through;
 		color: var(--text-dim);
+	}
+
+	tr.cancelled .slot-text {
+		text-decoration: line-through;
 	}
 
 	tr.cancelled .mark-cell,

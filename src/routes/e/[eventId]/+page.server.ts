@@ -1,4 +1,4 @@
-import { and, count, eq } from 'drizzle-orm';
+import { asc, count, eq } from 'drizzle-orm';
 import { googleCalendarUrl } from '$lib/ics';
 import { suggestMarks } from '$lib/rules';
 import { fetchBusyWindows, hasCalendarConnection } from '$lib/server/calendar';
@@ -16,13 +16,20 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 	const db = locals.db;
 	const event = await loadEventOr404(db, params.eventId);
 
-	// 未ログインでもティーザー(タイトル・会場・件数)と OGP は見せる。
-	// 回答状況・メンバー・メモはログイン後のみ。
+	// 未ログインでもティーザー(タイトル・会場・候補の日時・件数)と OGP は見せる。
+	// 候補は日時・ラベル・中止だけ(内部 ID は出さない)。回答状況・メンバー・メモはログイン後のみ。
 	if (!locals.user) {
-		const [{ value: slotCount }] = await db
-			.select({ value: count() })
+		const teaserSlots = await db
+			.select({
+				date: slots.date,
+				startTime: slots.startTime,
+				label: slots.label,
+				isCancelled: slots.isCancelled
+			})
 			.from(slots)
-			.where(and(eq(slots.eventId, event.id), eq(slots.isCancelled, false)));
+			.where(eq(slots.eventId, event.id))
+			.orderBy(asc(slots.date), asc(slots.startTime), asc(slots.label));
+		const slotCount = teaserSlots.filter((s) => !s.isCancelled).length;
 		const [{ value: participantCount }] = await db
 			.select({ value: count() })
 			.from(participants)
@@ -35,6 +42,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 				venue: event.venue,
 				status: event.status
 			},
+			slots: teaserSlots,
 			slotCount,
 			participantCount
 		};
