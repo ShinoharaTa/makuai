@@ -56,14 +56,17 @@
 			<li class="card member-card">
 				<span class="member-name">{m.name}</span>
 				{#if m.role === 'admin'}<span class="chip chip-owner">管理者</span>{/if}
-				<form
-					method="POST"
-					action="?/removeMember"
-					use:enhance={withConfirm(`${m.name} さんをグループから外します。よろしいですか?`)}
-				>
-					<input type="hidden" name="member_id" value={m.id} />
-					<button class="btn btn-ghost btn-sm">外す</button>
-				</form>
+				<!-- 自分の行には出さない(退出はページ下の導線から) -->
+				{#if m.userId !== data.user?.id}
+					<form
+						method="POST"
+						action="?/removeMember"
+						use:enhance={withConfirm(`${m.name} さんをグループから外します。よろしいですか?`)}
+					>
+						<input type="hidden" name="member_id" value={m.id} />
+						<button class="btn btn-ghost btn-sm">外す</button>
+					</form>
+				{/if}
 			</li>
 		{/each}
 	</ul>
