@@ -1,6 +1,4 @@
-import { fail } from '@sveltejs/kit';
 import { and, count, eq } from 'drizzle-orm';
-import { nanoid } from 'nanoid';
 import { googleCalendarUrl } from '$lib/ics';
 import { suggestMarks } from '$lib/rules';
 import { fetchBusyWindows, hasCalendarConnection } from '$lib/server/calendar';
@@ -8,8 +6,10 @@ import { isGroupMember } from '$lib/server/groups';
 import { groups } from '$lib/server/db/schema';
 import { loadEventDetail } from '$lib/server/events';
 import { answerBlockedReason, loadEventOr404 } from '$lib/server/guards';
+import { actionFailure } from '$lib/server/action-failure';
 import { redirectToLogin } from '$lib/server/redirect';
-import { answers, ngRules, participants, slots, MARKS, type Mark } from '$lib/server/db/schema';
+import { ngRules, participants, slots, type Mark } from '$lib/server/db/schema';
+import { answerEvent, leaveEvent } from '$lib/server/services/answers';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params, url }) => {
@@ -123,92 +123,24 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 export const actions: Actions = {
 	answer: async ({ locals, params, request, url }) => {
 		if (!locals.user) redirectToLogin(url.pathname);
-		const db = locals.db;
 
-		// ステータス検証はサーバー側が本体(UI の disabled は補助)。
-		// closed では participant の新規作成も回答の upsert も一切通さない。
-		const event = await loadEventOr404(db, params.eventId);
-		const blocked = answerBlockedReason(event);
-		if (blocked) return fail(409, { message: blocked });
-
-		const slotRows = await db.select().from(slots).where(eq(slots.eventId, event.id));
+		// slot_<id> を { slotId, value } に。同じキーは最初の 1 つだけ(form.get と同じ)、空値は未回答扱い
 		const form = await request.formData();
-		const now = new Date();
-
+		const marks: { slotId: string; value: string }[] = [];
+		const seen = new Set<string>();
+		for (const [key, value] of form.entries()) {
+			if (!key.startsWith('slot_') || seen.has(key)) continue;
+			seen.add(key);
+			if (value === '') continue;
+			marks.push({ slotId: key.slice(5), value: String(value) });
+		}
 		const displayNameRaw = form.get('display_name');
-		const displayName = displayNameRaw == null ? undefined : String(displayNameRaw).trim().slice(0, 30);
 
-		const marksToSave: { slotId: string; mark: Mark }[] = [];
-		const marksToClear: string[] = [];
-		for (const slot of slotRows) {
-			const raw = form.get(`slot_${slot.id}`);
-			if (raw == null || raw === '') continue;
-			if (slot.isCancelled) continue; // 中止候補への回答は黙って無視
-			const value = String(raw);
-			if (value === 'clear') {
-				marksToClear.push(slot.id);
-				continue;
-			}
-			const mark = value as Mark;
-			if (!MARKS.includes(mark)) {
-				return fail(400, { message: '回答の値が正しくありません' });
-			}
-			marksToSave.push({ slotId: slot.id, mark });
-		}
-		const findMe = () =>
-			db.query.participants.findFirst({
-				where: and(eq(participants.eventId, event.id), eq(participants.userId, locals.user!.id))
-			});
-
-		let me = await findMe();
-		if (marksToSave.length === 0 && marksToClear.length === 0 && displayName === undefined) {
-			return fail(400, { message: 'どれか1つは回答してください' });
-		}
-		if (!me && marksToSave.length === 0) {
-			return fail(400, { message: '○△× を 1 つ以上選んでから参加表明してください' });
-		}
-		if (!me) {
-			await db
-				.insert(participants)
-				.values({
-					id: nanoid(21),
-					eventId: event.id,
-					userId: locals.user!.id,
-					displayName: displayName || null,
-					createdAt: now
-				})
-				.onConflictDoNothing();
-			me = await findMe();
-			if (!me) return fail(500, { message: '参加登録に失敗しました。もう一度お試しください' });
-		} else if (displayName !== undefined && (displayName || null) !== me.displayName) {
-			await db
-				.update(participants)
-				.set({ displayName: displayName || null })
-				.where(eq(participants.id, me.id));
-		}
-		const participantId = me.id;
-
-		const statements = [
-			...marksToSave.map(({ slotId, mark }) =>
-				db
-					.insert(answers)
-					.values({ id: nanoid(21), participantId, slotId, mark, updatedAt: now })
-					.onConflictDoUpdate({
-						target: [answers.participantId, answers.slotId],
-						set: { mark, updatedAt: now }
-					})
-			),
-			// 「未回答に戻す」は行ごと削除(未回答と同じ状態に戻す)
-			...marksToClear.map((slotId) =>
-				db
-					.delete(answers)
-					.where(and(eq(answers.participantId, participantId), eq(answers.slotId, slotId)))
-			)
-		];
-		if (statements.length > 0) {
-			await db.batch([statements[0], ...statements.slice(1)]);
-		}
-
+		const r = await answerEvent(locals.db, { userId: locals.user.id }, params.eventId, {
+			marks,
+			displayName: displayNameRaw == null ? undefined : String(displayNameRaw)
+		});
+		if (!r.ok) return actionFailure(r.error);
 		return { success: true };
 	},
 
@@ -216,13 +148,8 @@ export const actions: Actions = {
 	// 自分のデータの撤回なのでステータスに関わらずいつでも可。
 	leave: async ({ locals, params, url }) => {
 		if (!locals.user) redirectToLogin(url.pathname);
-		const db = locals.db;
-		const event = await loadEventOr404(db, params.eventId);
-		const me = await db.query.participants.findFirst({
-			where: and(eq(participants.eventId, event.id), eq(participants.userId, locals.user!.id))
-		});
-		if (!me) return fail(409, { message: 'この調整には参加していません' });
-		await db.delete(participants).where(eq(participants.id, me.id));
+		const r = await leaveEvent(locals.db, { userId: locals.user.id }, params.eventId);
+		if (!r.ok) return actionFailure(r.error);
 		return { success: true, left: true };
 	}
 };
