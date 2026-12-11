@@ -130,7 +130,12 @@
 	{#each data.detail.slots as slot (slot.id)}
 		<div class="slot-line" class:cancelled={slot.isCancelled}>
 			{#if isSuspended}
-				<form method="POST" action="?/updateSlot" use:enhance class="slot-edit-form">
+				<form
+					method="POST"
+					action="?/updateSlot"
+					use:enhance={() => ({ update }) => update({ reset: false })}
+					class="slot-edit-form"
+				>
 					<input type="hidden" name="slot_id" value={slot.id} />
 					<input type="date" name="date" value={slot.date} required aria-label="日付" />
 					<input type="time" name="start_time" value={slot.startTime} required aria-label="開始時間" />
@@ -173,7 +178,7 @@
 </div>
 
 <SectionTitle>基本情報</SectionTitle>
-<form method="POST" action="?/updateInfo" use:enhance>
+<form method="POST" action="?/updateInfo" use:enhance={() => ({ update }) => update({ reset: false })}>
 	<div class="card form-card">
 		<label>
 			タイトル

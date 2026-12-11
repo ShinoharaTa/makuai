@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import { enhance } from '$app/forms';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { authClient } from '$lib/auth-client';
@@ -10,9 +11,11 @@
 	const dayNames = ['日', '月', '火', '水', '木', '金', '土'];
 	let connecting = $state(false);
 
-	const toastResult = () =>
-		async ({ result, update }: { result: { type: string }; update: () => Promise<void> }) => {
-			await update();
+	// 追加フォームだけ送信後に空へ戻す。編集フォームはリセットすると値が消える(#40)
+	const toastResult: SubmitFunction =
+		({ action }) =>
+		async ({ result, update }) => {
+			await update({ reset: action.search === '?/add' });
 			if (result.type === 'success') toast('反映しました');
 		};
 
