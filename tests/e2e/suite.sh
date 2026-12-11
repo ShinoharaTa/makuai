@@ -158,6 +158,10 @@ check "未ログイン GET は 200(ティーザー)" "200" "$CODE"
 BODY=$(curl -s "$BASE/e/$EID")
 check "OGP タグが出る" "yes" "$(echo "$BODY" | grep -q 'og:title' && echo yes || echo no)"
 check "参加者名がリークしない" "yes" "$(echo "$BODY" | grep -q 'ボブ' && echo no || echo yes)"
+# S1 は 7. で 2026-08-08 13:30 に変更済み
+check "候補の日時とラベルが出る" "yes" "$(echo "$BODY" | grep -q '8/8(土) 13:30' && echo "$BODY" | grep -q '昼の部' && echo yes || echo no)"
+check "○△× の回答がリークしない" "yes" "$(echo "$BODY" | grep -qE '○|△|×|"(yes|maybe|no)"' && echo no || echo yes)"
+check "スロットの内部 ID がリークしない" "yes" "$(echo "$BODY" | grep -qE "$S1|$S2|$S3" && echo no || echo yes)"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/e/xxxxxxxxxxxxxxxxxxxxx")
 check "存在しない ID は 404" "404" "$CODE"
 

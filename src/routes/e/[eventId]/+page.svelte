@@ -3,6 +3,7 @@
 	import { afterNavigate, invalidateAll, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount, tick } from 'svelte';
+	import { authClient } from '$lib/auth-client';
 	import MarkSelector from '$lib/components/MarkSelector.svelte';
 	import SectionTitle from '$lib/components/SectionTitle.svelte';
 	import StatusChip from '$lib/components/StatusChip.svelte';
@@ -79,11 +80,12 @@
 
 	// 作成直後(?created=1)は文言を変える。SSR でも同じ表示にするため初期値は URL から取る
 	let justCreated = $state(page.url.searchParams.get('created') === '1');
-	// 主催者は、作成直後と、自分以外の回答がまだ無いあいだ、共有カードを主ボタンとして出す
+	// 主催者には、募集中のうち、作成直後と自分以外の回答がまだ無いあいだ、共有カードを主ボタンとして出す
 	const showShareCard = $derived(
 		data.authed &&
 			data.isOwner &&
-			(justCreated || (others.length === 0 && data.event.status === 'open'))
+			data.event.status === 'open' &&
+			(justCreated || others.length === 0)
 	);
 	// コピーに失敗したとき、カードの外でも URL を選べるように出す
 	let urlFallback = $state(false);
@@ -117,6 +119,25 @@
 			}
 		}
 		await copyShareUrl();
+	}
+
+	// ティーザーから直接 Google ログインを始め、ログイン後はこのページへ戻す。
+	// JS が無いときはリンク先の /login に進む
+	let signingIn = $state(false);
+	let signInError = $state('');
+	async function signInFromTeaser(e: MouseEvent) {
+		e.preventDefault();
+		if (signingIn) return;
+		signingIn = true;
+		signInError = '';
+		const { error } = await authClient.signIn.social({
+			provider: 'google',
+			callbackURL: `/e/${data.event.id}`
+		});
+		if (error) {
+			signInError = 'ログインに失敗しました。少し待ってからもう一度お試しください。';
+			signingIn = false;
+		}
 	}
 
 	async function copyShareUrl() {
@@ -154,6 +175,9 @@
 	}
 </script>
 
+<!-- Google から「戻る」で bfcache 復帰したとき、接続中のままにしない -->
+<svelte:window onpageshow={() => (signingIn = false)} />
+
 <svelte:head>
 	<title>{data.event.title} — 幕間 makuai</title>
 	<meta name="description" content={ogDescription} />
@@ -174,14 +198,40 @@
 			<h1>{data.event.title}</h1>
 			{#if data.event.venue}<p class="muted">@ {data.event.venue}</p>{/if}
 			<p class="teaser-stats">
-				候補 <strong>{data.slotCount}</strong> 件 ・ <strong>{data.participantCount}</strong> 人が回答中
+				候補 <strong>{data.slotCount}</strong> 件 ・
+				{#if data.participantCount > 0}
+					<strong>{data.participantCount}</strong> 人が回答中
+				{:else}
+					一番乗りで回答しよう
+				{/if}
 			</p>
-			<a href="/login?redirectTo=/e/{data.event.id}" class="btn btn-primary">
-				Google でログインして回答する
-			</a>
-			<p class="muted small">回答にはログインが必要です。みんなの回答もログイン後に見られます。</p>
+			{#if signInError}
+				<p class="error-note">{signInError}</p>
+			{/if}
 			{#if inLineApp}
 				<p class="line-note small">LINE の中ではログインできないことがあります。Safari / Chrome で開いてください。</p>
+			{/if}
+			<a
+				href="/login?redirectTo=/e/{data.event.id}"
+				class="btn btn-primary"
+				class:disabled={signingIn}
+				aria-disabled={signingIn}
+				onclick={signInFromTeaser}
+			>
+				{signingIn ? '接続中…' : 'Google でログインして回答する'}
+			</a>
+			<p class="muted small">回答にはログインが必要です。みんなの回答もログイン後に見られます。</p>
+			<!-- 候補の日時だけ見せる(誰が行けるかはログイン後) -->
+			{#if data.slots.length > 0}
+				<ul class="teaser-slots" aria-label="候補の日時">
+					{#each data.slots as slot, i (i)}
+						<li class:cancelled={slot.isCancelled}>
+							<span class="slot-text">{formatSlot({ ...slot, label: '' })}</span>
+							{#if slot.label}<span class="slot-text slot-label">{slot.label}</span>{/if}
+							{#if slot.isCancelled}<span class="chip chip-cancelled">中止</span>{/if}
+						</li>
+					{/each}
+				</ul>
 			{/if}
 		</div>
 	</section>
@@ -541,6 +591,49 @@
 	.teaser-stats strong {
 		color: var(--gold);
 		font-size: 1.2em;
+	}
+
+	.teaser-slots {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		width: 100%;
+		max-width: 20rem;
+		display: grid;
+		text-align: left;
+	}
+
+	.teaser-slots li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0 0.6rem;
+		padding: 0.4rem 0.2rem;
+		border-bottom: 1px solid var(--border);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.teaser-slots li:last-child {
+		border-bottom: none;
+	}
+
+	.teaser-slots .slot-label {
+		color: var(--text-dim);
+		font-size: 0.9em;
+	}
+
+	.teaser-slots li.cancelled {
+		color: var(--text-dim);
+	}
+
+	.teaser-slots li.cancelled .slot-text {
+		text-decoration: line-through;
+	}
+
+	/* <a> には :disabled が効かないので、接続中は見た目と二重押しだけ止める */
+	.teaser-card .btn.disabled {
+		opacity: 0.45;
+		pointer-events: none;
 	}
 
 	.small {
