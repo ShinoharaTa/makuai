@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { actionFailure } from '../../src/lib/server/action-failure';
 import { isOwner, type EventRow } from '../../src/lib/server/guards';
 import type { ServiceErrorCode } from '../../src/lib/server/services/errors';
+import { redirectsView } from '../../src/lib/server/services/connections';
 import { parseSlotRows } from '../../src/lib/server/services/events';
 import { validateSlotInput } from '../../src/lib/server/services/slots';
 
@@ -108,5 +109,29 @@ describe('actionFailure', () => {
 		const r = actionFailure({ code, message: 'm' });
 		expect(isActionFailure(r)).toBe(true);
 		expect(r).toMatchObject({ status, data: { message: 'm' } });
+	});
+});
+
+describe('redirectsView(連携中のアプリの戻り先)', () => {
+	it('ホスト名で重複を除き、登録順に並べる', () => {
+		expect(
+			redirectsView(['https://a.example/cb', 'https://a.example/other', 'http://127.0.0.1/cb'])
+		).toEqual({
+			hosts: [
+				{ host: 'a.example', loopback: false },
+				{ host: '127.0.0.1', loopback: true }
+			],
+			more: 0
+		});
+	});
+
+	it('3 件を超えたら先頭 3 件と残りの件数', () => {
+		const v = redirectsView([1, 2, 3, 4, 5].map((n) => `https://h${n}.example/cb`));
+		expect(v.hosts.map((h) => h.host)).toEqual(['h1.example', 'h2.example', 'h3.example']);
+		expect(v.more).toBe(2);
+	});
+
+	it('読めない戻り先は数えない', () => {
+		expect(redirectsView(['not a url', 'ftp://x.example/'])).toEqual({ hosts: [], more: 0 });
 	});
 });
