@@ -8,7 +8,8 @@
 		includeClear = false,
 		compact = false,
 		disabled = false,
-		label
+		label,
+		describedby = undefined
 	}: {
 		/** ラジオグループの name(例: slot_<id>) */
 		name: string;
@@ -22,12 +23,14 @@
 		compact?: boolean;
 		disabled?: boolean;
 		label: string;
+		/** 操作の説明(凡例など)の要素 id */
+		describedby?: string;
 	} = $props();
 
 	const choices = [
 		{ value: 'yes', symbol: '○', label: '行ける' },
 		{ value: 'maybe', symbol: '△', label: 'たぶん' },
-		{ value: 'no', symbol: '×', label: '無理' }
+		{ value: 'no', symbol: '×', label: '行けない' }
 	];
 
 	// 選択中の記号。押すと上書きし、保存後などで value / suggested が変わったら追従する
@@ -55,7 +58,7 @@
 	}
 </script>
 
-<div class="mark-group" class:compact role="radiogroup" aria-label={label}>
+<div class="mark-group" class:compact role="radiogroup" aria-label={label} aria-describedby={describedby}>
 	{#each choices as choice (choice.value)}
 		<label class="mark-choice mark-choice-{choice.value}">
 			<input

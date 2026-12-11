@@ -304,7 +304,7 @@
 			};
 		}}
 	>
-		<p class="mark-legend">
+		<p class="mark-legend" id="mark-legend">
 			<span class="mark-yes">○</span> 行ける /
 			<span class="mark-maybe">△</span> たぶん /
 			<span class="mark-no">×</span> 行けない{#if !data.blockedReason}・もう一度押すと未回答{/if}
@@ -367,6 +367,7 @@
 										compact
 										disabled={Boolean(data.blockedReason)}
 										label={formatSlot(slot)}
+										describedby="mark-legend"
 									/>
 								{/if}
 							</td>
