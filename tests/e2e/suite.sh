@@ -275,7 +275,7 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/settings?/add" \
   --data-urlencode 'day=1' --data-urlencode 'start_time=18:00' --data-urlencode 'end_time=09:00')
 check "開始>=終了のルールは 400" "400" "$CODE"
 RPAGE=$(curl -s "$BASE/settings" -H "Cookie: $BOB")
-check "一覧に編集フォームで表示される" "yes" "$(echo "$RPAGE" | grep -q 'name="rule_id"' && echo "$RPAGE" | grep -q 'name="start_time" value="09:00"' && echo yes || echo no)"
+check "一覧に文章 1 行で表示される" "yes" "$(echo "$RPAGE" | grep -q 'name="rule_id"' && echo "$RPAGE" | grep -q '09:00〜18:00' && echo yes || echo no)"
 
 echo "== 22. イベントページで下書き提案(平日昼=×、土曜=○)"
 # 2026-08-03(月)13:00 / 2026-08-01(土)13:00 / 2026-08-08(土)18:00
